@@ -2,7 +2,7 @@ import os
 from hmac import compare_digest
 
 from flask import Blueprint, jsonify, request
-from website.models import Application, Applicant
+from website.models import Application, Applicant, StatementEntry
 from website import db
 from datetime import datetime
 from website.system_email_utils import send_audited
@@ -15,6 +15,7 @@ try:
     LATE_CHARGE_FROM = datetime.strptime(os.getenv("LATE_CHARGE_FROM", "2026-10-26"), "%Y-%m-%d")  # the demo sets 2000-01-01
 except ValueError:
     LATE_CHARGE_FROM = datetime(2026, 10, 26)
+LATE_CHARGE_MEMO = "Late Payment Charge"  # the statement line the charge is recorded under
 
 @cron_bp.route('/reminders', methods=['POST', 'GET'])
 def run_reminders():
@@ -43,7 +44,10 @@ def run_reminders():
             
         subject = None
         body = None
-        late_terms = bool(app.created_at and app.created_at >= LATE_CHARGE_FROM)
+        # The charge is added once per loan: one the owner returned to unpaid (application.py, undo_delinquent) that lapses again
+        # is not charged a second time, and its reminder does not threaten one. Only the day-7 and day-8 branches read this.
+        late_terms = days_diff <= -7 and bool(app.created_at and app.created_at >= LATE_CHARGE_FROM) and \
+            StatementEntry.query.filter_by(application_id=app.id, memo=LATE_CHARGE_MEMO).first() is None
         
         # 1 week to due date
         if days_diff == 7:
@@ -83,11 +87,10 @@ def run_reminders():
                     f"Please pay immediately. A collection fee is added if a demand notice has to be issued.")
 
             if late_charge:
-                from website.models import StatementEntry
                 db.session.add(StatementEntry(
                     applicant_id=app.applicant_id,
                     application_id=app.id,
-                    memo="Late Payment Charge",
+                    memo=LATE_CHARGE_MEMO,
                     debit=late_charge,
                     credit=Decimal(0),
                     balance=Decimal(app.outstanding_balance),

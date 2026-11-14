@@ -60,6 +60,7 @@ _DESCRIPTIONS = [
     ("PATCH", r"/applications/charge-interest/", "Charged interest on a loan"),
     ("POST", r"/applications/penalty/", "Charged a penalty on a loan"),
     ("PATCH", r"/applications/default/", "Marked a loan as defaulted"),
+    ("POST", r"/applications/undo-delinquent/", "Returned a delinquent loan to unpaid"),
     ("PATCH", r"/applications/rate-confirmed/", "Confirmed the interest rate"),
     ("PATCH", r"/applications/rate-declined/", "Declined the interest rate"),
     ("POST", r"/applications/write-off/", "Wrote off a loan"),

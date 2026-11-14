@@ -23,6 +23,7 @@ import {
   Download,
   Trash2,
   Gavel,
+  RotateCcw,
 } from "lucide-react";
 import {
   useAdminApplication,
@@ -54,6 +55,20 @@ const localNow = () => {
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 };
+
+// What the server says returning a delinquent loan would do (GET /api/applications/undo-delinquent/<id>)
+interface UndoPreview {
+  status_after: "unpaid" | "partially_paid";
+  balance_owed: number;
+  late_charge: number;
+  collection_fee: number;
+  suggested_due_date: string;
+  min_due_date: string;
+  max_due_date: string;
+}
+
+// A server date (YYYY-MM-DD) as "21 Nov 2026"
+const dayLabel = (value: string) => new Date(`${value}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
 const PAYMENT_STATUS_MAP: Record<string, { label: string; style: string }> = {
   "unpaid": { label: "Unpaid", style: "bg-orange-100 text-orange-700" },
@@ -134,6 +149,11 @@ export default function ApplicationDetailPage() {
   const [penaltyDate, setPenaltyDate] = useState("");
   const [penaltyDescription, setPenaltyDescription] = useState("");
   const [penaltyNotify, setPenaltyNotify] = useState(true);
+
+  const [showUndo, setShowUndo] = useState(false);
+  const [undoPreview, setUndoPreview] = useState<UndoPreview | null>(null);
+  const [undoDate, setUndoDate] = useState("");
+  const [undoReason, setUndoReason] = useState("");
 
   const [activeDeclineForm, setActiveDeclineForm] = useState<"top" | "bottom" | null>(null);
   const [declineReason, setDeclineReason] = useState("");
@@ -520,6 +540,74 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
       setUpdating(false);
     }
   };
+
+  const closeUndo = () => {
+    setShowUndo(false);
+    setUndoPreview(null);
+    setUndoDate("");
+    setUndoReason("");
+  };
+
+  // Opens the panel with what the server says would happen (the status it returns to, what stays charged, the dates allowed)
+  const openUndo = async () => {
+    if (showUndo) {
+      closeUndo();
+      return;
+    }
+    if (!app) return;
+    setUpdating(true);
+    try {
+      const { data, error } = await apiCall<UndoPreview>(`/api/applications/undo-delinquent/${app.id}`);
+      if (error || !data) {
+        toast.error(error ?? "Could not check this loan. Please try again.");
+        refetch(); // the loan may no longer be delinquent: show it as it is now
+        return;
+      }
+      setUndoPreview(data);
+      setUndoDate(data.suggested_due_date);
+      setShowUndo(true);
+      setShowPartialPayment(false);
+      setShowChargeInterest(false);
+      closePenalty();
+    } catch {
+      toast.error("Something went wrong. Please try again.");
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleUndoDelinquent = async () => {
+    if (!app || !undoPreview) return;
+    if (!undoDate) {
+      toast.error("Please choose the new due date");
+      return;
+    }
+    if (undoReason.trim().length < 3) {
+      toast.error("Please give the reason");
+      return;
+    }
+    setUpdating(true);
+    try {
+      const { error } = await apiCall(`/api/applications/undo-delinquent/${app.id}`, {
+        method: "POST",
+        body: { reason: undoReason.trim(), due_date: undoDate },
+      });
+      if (error) {
+        toast.error(error);
+        refetch();
+        return;
+      }
+      toast.success(`Loan returned to ${undoPreview.status_after === "partially_paid" ? "Partially Paid" : "Unpaid"}. The new due date is ${dayLabel(undoDate)}.`);
+      closeUndo();
+      refetch();
+    } catch {
+      toast.error("Something went wrong. Please try again.");
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const undoLabel = undoPreview?.status_after === "partially_paid" ? "Partially Paid" : "Unpaid";
 
   const handleRepaymentAction = async (action: "default" | "paid" | "escalate") => {
     if (!app) return;
@@ -1010,6 +1098,18 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                   Mark as Default
                 </Button>
               )}
+
+              {normalizedRepaymentStatus === "delinquent" && (
+                <Button
+                  onClick={openUndo}
+                  disabled={updating}
+                  variant="outline"
+                  className="rounded-lg font-bold"
+                >
+                  <RotateCcw className="mr-1.5 h-4 w-4" />
+                  Return to Unpaid
+                </Button>
+              )}
               
               {(normalizedRepaymentStatus === "unpaid" || normalizedRepaymentStatus === "partially_paid" || normalizedRepaymentStatus === "delinquent" || normalizedRepaymentStatus === "defaulted" || normalizedRepaymentStatus === "escalated") && (
                 <>
@@ -1018,6 +1118,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                       setShowPartialPayment(!showPartialPayment);
                       setShowChargeInterest(false);
                       closePenalty();
+                      closeUndo();
                     }}
                     disabled={updating}
                     className="bg-brand-blue hover:bg-slate-800 text-white rounded-lg font-bold"
@@ -1032,6 +1133,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                         setShowChargeInterest(!showChargeInterest);
                         setShowPartialPayment(false);
                         closePenalty();
+                        closeUndo();
                       }}
                       disabled={updating}
                       className="bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold"
@@ -1050,6 +1152,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                       setPenaltyDate(localNow());
                       setShowPartialPayment(false);
                       setShowChargeInterest(false);
+                      closeUndo();
                     }}
                     disabled={updating}
                     className="bg-rose-700 hover:bg-rose-800 text-white rounded-lg font-bold"
@@ -1289,6 +1392,77 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
             )}
             Added to the statement as a charge; the repayment amount and due date do not change.
           </p>
+        </div>
+      )}
+
+      {showUndo && undoPreview && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 mt-4">
+          <h3 className="text-sm font-bold text-slate-900 mb-2">Return to {undoLabel}</h3>
+          <ul className="list-disc pl-5 space-y-1 mb-3 text-[13px] text-slate-800">
+            <li>
+              The loan goes from Delinquent back to <span className="font-semibold">{undoLabel}</span>
+              {undoPreview.status_after === "partially_paid" && " (its statement already holds a payment)"}. Use it for the unexpected cases, such as a payment that was
+              not recorded or a loan flagged by mistake.
+            </li>
+            <li>
+              Nothing else changes: the balance owed stays <span className="font-semibold tabular-nums">{KES.format(undoPreview.balance_owed)}</span>, and the borrower is not
+              emailed.
+            </li>
+            {undoPreview.late_charge > 0 && (
+              <li>
+                The late-payment charge of <span className="font-semibold tabular-nums">{KES.format(undoPreview.late_charge)}</span> stays on the statement. To waive it, delete that
+                line on the Applicant Statement.
+              </li>
+            )}
+            {undoPreview.collection_fee > 0 && (
+              <li>
+                The collection fee of <span className="font-semibold tabular-nums">{KES.format(undoPreview.collection_fee)}</span> stays on the statement too.
+              </li>
+            )}
+            <li>
+              The daily check marks a loan delinquent 8 days after its due date, so choose a new due date (the latest allowed is {dayLabel(undoPreview.max_due_date)}).
+              {undoPreview.late_charge > 0 && " If the loan is late again it is marked delinquent again, but the late-payment charge is not added a second time."}
+            </li>
+          </ul>
+          <div className="flex flex-col sm:flex-row gap-3 items-end">
+            <div className="flex-1 w-full">
+              <label htmlFor="undo-date" className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">New due date</label>
+              <input
+                id="undo-date"
+                type="date"
+                min={undoPreview.min_due_date}
+                max={undoPreview.max_due_date}
+                value={undoDate}
+                onChange={(e) => setUndoDate(e.target.value)}
+                className="w-full h-[42px] px-4 py-2.5 rounded-lg border border-slate-300 text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-600/20 focus:border-slate-600 transition-colors"
+              />
+            </div>
+            <div className="flex-[2] w-full">
+              <label htmlFor="undo-reason" className="block text-xs font-bold text-slate-700 uppercase tracking-wide mb-1.5">Reason</label>
+              <input
+                id="undo-reason"
+                type="text"
+                maxLength={200}
+                value={undoReason}
+                onChange={(e) => setUndoReason(e.target.value)}
+                placeholder="e.g. The employer paid the March salary late"
+                className="w-full h-[42px] px-4 py-2.5 rounded-lg border border-slate-300 text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-600/20 focus:border-slate-600 transition-colors"
+              />
+            </div>
+            <div className="flex gap-2 w-full sm:w-auto">
+              <Button variant="outline" onClick={closeUndo} disabled={updating} className="flex-1 sm:flex-none rounded-lg">
+                Cancel
+              </Button>
+              <Button
+                onClick={handleUndoDelinquent}
+                disabled={updating || !undoDate || undoReason.trim().length < 3}
+                className="flex-1 sm:flex-none bg-brand-blue hover:bg-slate-800 text-white rounded-lg font-bold"
+              >
+                Return to {undoLabel}
+              </Button>
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-slate-700">The reason, the old and new due date and who did it are kept in the loan history and the audit trail.</p>
         </div>
       )}
 

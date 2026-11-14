@@ -22,6 +22,7 @@ from website.role_decorator import role_required, can_access_application
 from website.upload_paths import upload_path
 from website.notifications import notify_hr_of_application, notify_loans_repaid, notify_penalty
 from website.owner_alert import notify_owner
+from website.cron import LATE_CHARGE_MEMO
 from flask import Response
 from sqlalchemy.orm.attributes import get_history
 from dateutil.relativedelta import relativedelta
@@ -2405,3 +2406,73 @@ def mark_as_default(application_id):
     db.session.commit()
     
     return jsonify({'message': 'Application marked as defaulted'}), 200
+
+
+UNDO_DELINQUENT_MAX_DAYS = 90  # a far-off date would silence the reminders and the daily check for good
+
+
+def _charged(app, memo):
+    """What the loan's statement charged under this line description (0 if it has no such line)."""
+    return Decimal(str(db.session.query(func.coalesce(func.sum(StatementEntry.debit), 0)).filter(
+        StatementEntry.application_id == app.id, StatementEntry.memo == memo).scalar()))
+
+
+@application.route('/applications/undo-delinquent/<string:application_id>', methods=['GET', 'POST'])
+@jwt_required()
+@role_required("admin", "super_admin")
+def undo_delinquent(application_id):
+    """For the case nobody expected (a payment that was not recorded, an employer that paid late, a loan flagged by mistake):
+    put a delinquent loan back to unpaid, or to part paid when its statement already holds a payment. The daily check flags any open
+    loan that is 8+ days past its due date and charges the late-payment charge, so a loan returned with its old date would be flagged
+    and charged again the next morning: the owner must give a new due date (today to 90 days ahead). Nothing else changes: not the
+    balance, not the statement (the late-payment charge stays: delete that line on the statement to waive it), nobody is emailed.
+    GET says what would happen (nothing changes); POST {reason, due_date} does it."""
+    app = db.session.query(Application).filter_by(id=application_id).with_for_update().first()
+    if not app:
+        db.session.rollback()
+        return jsonify({'error': 'Application not found'}), 404
+    if app.repayment_status != "delinquent":
+        db.session.rollback()
+        return jsonify({'error': f"This loan is {(app.repayment_status or 'not open').replace('_', ' ')}, not delinquent."}), 409
+    owed = _balance_owed(app)
+    if owed <= 0:
+        db.session.rollback()
+        return jsonify({'error': 'Nothing is owed on this loan any more. Use Mark as Paid instead.'}), 409
+    has_payment = StatementEntry.query.filter(StatementEntry.application_id == app.id, StatementEntry.credit > 0).first() is not None
+    status_after = "partially_paid" if has_payment else "unpaid"
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    if request.method == "GET":
+        db.session.rollback()
+        return jsonify({
+            "status_after": status_after, "balance_owed": float(owed),
+            "late_charge": float(_charged(app, LATE_CHARGE_MEMO)), "collection_fee": float(_charged(app, COLLECTION_FEE_MEMO)),
+            "suggested_due_date": (today + timedelta(days=7)).strftime("%Y-%m-%d"),
+            "min_due_date": today.strftime("%Y-%m-%d"), "max_due_date": (today + timedelta(days=UNDO_DELINQUENT_MAX_DAYS)).strftime("%Y-%m-%d"),
+        }), 200
+
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get("reason") or "").strip()
+    if len(reason) < 3 or len(reason) > 200:
+        db.session.rollback()
+        return jsonify({'error': 'Give the reason in 3 to 200 characters.'}), 400
+    try:
+        new_due = datetime.strptime(str(data.get("due_date") or ""), "%Y-%m-%d")
+    except ValueError:
+        db.session.rollback()
+        return jsonify({'error': 'Choose the new due date.'}), 400
+    if new_due < today or new_due > today + timedelta(days=UNDO_DELINQUENT_MAX_DAYS):
+        db.session.rollback()
+        return jsonify({'error': f'The new due date must be between today and {UNDO_DELINQUENT_MAX_DAYS} days from now.'}), 400
+
+    email, role, company = _actor()
+    was_due = app.due_date.strftime("%d %b %Y") if app.due_date else "none"
+    app.due_date = new_due
+    app.month = new_due.strftime("%B")  # the company "mark paid for the month" buttons pick loans by this, as rollover keeps it in step
+    update_repayment_status(
+        app, status_after, email, role, company,
+        notes=f"Returned from delinquent to {status_after.replace('_', ' ')}: {reason}. Due date moved from {was_due} to {new_due.strftime('%d %b %Y')}. Balance owed KES {owed:,.2f}.",
+        commit=False,
+    )
+    db.session.commit()
+    return jsonify({'message': f"Loan returned to {status_after.replace('_', ' ')}", 'application': app.to_dict()}), 200
