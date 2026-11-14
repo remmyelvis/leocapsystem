@@ -38,7 +38,7 @@ td { padding: 5pt 6pt; vertical-align: top; border-bottom: 1px solid #e2e8f0; }
 tr { break-inside: avoid; }
 tbody tr:nth-child(even) td { background: #f8fafc; }
 table td:first-child { color: #0f172a; }
-blockquote { margin: 8pt 0; padding: 6pt 10pt; border-left: 3px solid #0F2C59; background: #f1f5f9; }
+blockquote { margin: 8pt 0; padding: 6pt 10pt; border-left: 3px solid #0F2C59; background: #f1f5f9; break-inside: avoid; }
 """
 
 
