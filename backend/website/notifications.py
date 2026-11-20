@@ -67,6 +67,17 @@ def team_recipients(applicant, already):
     return list(found.values())
 
 
+def owner_recipients(applicant, already):
+    """The owner is copied on every new application: the OWNER_EMAIL setting in the server .env (one address, or several
+    separated by commas). Nothing is sent when it is not set. Never the applicant, and no address that is already getting a notice."""
+    skip = {(applicant.email or "").strip().lower(), *(a.lower() for a in already)}
+    found = {}
+    for address in re.split(r"[,;\s]+", os.getenv("OWNER_EMAIL") or ""):
+        if _ADDRESS.match(address) and address.lower() not in skip:
+            found.setdefault(address.lower(), address)
+    return list(found.values())
+
+
 def _deliver(kind, messages, mask_address=False):
     """Send (address, subject, body, application_id[, kind]) messages one after another once the answer has been sent
     (the mail host limits how fast it takes mail), each with its audit row. Nothing here can delay or fail the answer to
@@ -89,6 +100,7 @@ def notify_hr_of_application(application, applicant):
         recipients = hr_recipients(application, applicant)
         finance = finance_recipients(application, applicant)
         team = [] if finance else team_recipients(applicant, recipients)
+        owner = owner_recipients(applicant, recipients + finance + team)
         if not recipients and not finance and not team:
             # Not an error, but worth a trace: nobody was told (for example the only HR address is the applicant's own).
             db.session.add(AuditLog(
@@ -101,7 +113,8 @@ def notify_hr_of_application(application, applicant):
                 new_values={"company": application.company},
             ))
             db.session.commit()
-            return
+            if not owner:
+                return  # with an owner address set, the owner is still told below
 
         company = Company.query.filter_by(code=application.company).first()
         company_name = company.name if company else application.company
@@ -127,6 +140,10 @@ def notify_hr_of_application(application, applicant):
                 f"/hr/applications/pending/{application.id}", f"/admin/applications/{application.id}").replace(
                 "has applied for", "(an HR user, and the company has no finance staff to review it) has applied for")
             messages += [(r, subject, team_body, application.id, "Leocap about an HR loan application") for r in team]
+        if owner:
+            owner_body = body.replace("in the HR portal", "in the admin portal").replace(
+                f"/hr/applications/pending/{application.id}", f"/admin/applications/{application.id}")
+            messages += [(r, subject, owner_body, application.id, "the owner about a new application") for r in owner]
         _deliver("HR about a new application", messages)
     except Exception:
         logging.exception("Could not notify HR about application %s", application.id)
