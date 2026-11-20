@@ -2,7 +2,7 @@
 
 **For:** Elvis Karemi  
 **Covers:** 15 October 2026 to today  
-**Last updated:** 14 November 2026
+**Last updated:** 20 November 2026
 
 This document lists, in plain language, every improvement and correction made to the loan platform since work began on 15 October 2026. For each change it shows what things were **like before** and what they are **like now**.
 
@@ -218,6 +218,7 @@ These changes were made **directly to the live data**, not just to the program. 
 | **Forgot password** | The page said "we've sent you a new password", but nothing was sent and there was no way to set a new one. | A real **reset link** is emailed. It works once, lasts 1 hour, and opens a page to choose a new password. It gives the same answer whether or not the email exists. | 21 Oct |
 | **HR is told about a new application** | The 15 October update did not include this, so HR received no email. | The company's HR staff and its HR address are emailed with a link. The applicant is never emailed about their own application. **Personal** applications go to `hr@leocapinvest.co.ke`. | 21-22 Oct |
 | **Finance is told when HR staff apply** | Nobody was told. | Finance staff of that company are emailed. If the company has none, the Leocap team is emailed with a link to the admin page. | 22 Oct |
+| **The owner is copied on every new application** | Only the applicant's HR side was emailed (the company's HR, the shared HR mailbox, or finance). No owner or admin address was told, so the owner learned of an application only by opening the portal. | One setting in the server (`OWNER_EMAIL`: one address, or several separated by commas) makes that person get a copy of **every** new application: the borrower's name, company, amount and time, with a link to the application in the admin portal. Nothing is sent while the setting is empty. The applicant is never emailed about their own application, and an address that already receives the HR notice is not sent a second one. If a company has no HR address at all, the owner is still told, and the "no HR notice" line is still written to the audit log. Each copy shows in Audit Trails as "the owner about a new application". The copy carries the borrower's name, company and amount to the owner's mailbox, so use an address only the owner reads. | 20 Nov |
 | **The sending mailbox** | The old sender could not log in to the mail server, so no email could leave. | A new mailbox, `notifications@leocapinvest.co.ke`, is set up and works. | 21 Oct |
 | **Emails leaving reliably** | Emails could sit unsent for minutes, until another visitor used the platform. | They are sent as part of the same request, so they leave straight away. | 22 Oct |
 | **"Your loan is fully repaid"** | Only one of the five "mark as paid" routes sent it, in a rough format, before saving. | **Every** way of marking a loan paid emails the borrower once, after it has been saved. | 22 Oct |
@@ -587,6 +588,7 @@ Newest first. When a change is made, a new line goes at the top.
 
 | Date | What changed | Section |
 |---|---|---|
+| **20 Nov** | **The owner is copied by email on every new application** (the `OWNER_EMAIL` setting), in addition to the phone alert | 7 |
 | **14 Nov** | **Return to Unpaid**: a button on a delinquent loan's page that puts it back to Unpaid (or Partially Paid), with a required new due date and reason; nothing is charged or removed; the daily check now adds the 10% late-payment charge once per loan | 4, 15 |
 | **13 Nov** | **A message on your phone for every new application** (Telegram): a red, amber or green signal and the points to watch, worked out by fixed rules; a short read and a suggestion from Google's AI; a link to the application. Live and tested on the real platform; off in the demo. What it shares and who receives it: decision 30 | 7.1, 8, 15, 16 |
 | **30 Oct** | **Terms and Conditions page** (`/terms-and-conditions`): editable under Site content like the Privacy Policy, with a built-in draft text that leaves every fee and rate to the Loan Agreement; linked from the footer, the sign-in and sign-up pages, Leo, and the words "Terms & Conditions" on the four loan forms; sign-up has a separate tick box for it; in the search engines' page list and the sitemap; the page that opens with a small "who runs this" box. A lawyer should read it first (decision 29) | 13, 15 |
