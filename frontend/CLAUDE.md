@@ -124,12 +124,14 @@ repayment = loanAmount * 1.1
 
 ### Personal Loan
 
-maxLoan = ROUNDUP((avgSalary / 3) / 1.2, -2)
+maxLoan = ROUNDUP(avgSalary / 3, -2) / 1.2   (what `estimateGeneralLoan` does; the ÷1.2 assumes a 20% rate)
 processingFees = loanAmount * 0.03
-legalFees = 1000 (flat, only charged ONCE per month per user)
+accessFees = 0
+legalFees = 1000, flat, on EVERY personal application (10 Dec 2026: the agreement says so; the server charges it: `PERSONAL_LEGAL_FEE` in `application.py`; `LOAN_SETTINGS.generalLoan.legalFees` here)
 disbursement = loanAmount - processingFees - legalFees
-repayment = loanAmount * (1 + agreedRate)  ← admin sets rate
-tenure = 1 month
+smallest loan = ROUNDUP(1000 / 0.97, -2) = 1,100 (`minGeneralLoanAmount()`); the server refuses any loan whose fees leave nothing
+repayment = loanAmount * (1 + rate): the server starts at the company's rate (10% if none) and the admin may change it (borrower confirms)
+tenure = 1 month, flat (the form's `loanProduct` / `durationMonths` fields and the model's `loan_product` / `duration_months` are unused)
 
 ### Installment Loan
 
@@ -148,7 +150,7 @@ PENDING → RATE_SET (admin sets rate) → CONFIRMED (user confirms)
 
 ## Key Business Rules
 
-1. Legal fee only charged on FIRST application per month per user
+1. Legal fee: the salary-advance FORMS say it is waived after the first application of a month, but the SERVER never applied that rule (it charges 500 every time on a salary advance and 1,000 every time on a personal loan). Owner decision pending (document decision 32)
 2. Applicant must complete profile (personal info + documents) before applying
 3. Applicant only sees loan type they registered for (ideon/nakama/personal)
 4. Documents required for ALL users: ID copy, KRA PIN
@@ -373,3 +375,14 @@ Progress bar: 50% personal info + 50% documents
 - **Cron change:** the 10% "Late Payment Charge" (`LATE_CHARGE_MEMO`, now a constant shared with `application.py`) is added once per loan: if the loan already has a line with that memo the job still marks it delinquent and sends the notice, without the charge sentence, and the day-7 reminder no longer threatens a charge it will not add. Known gap: an admin who renames that statement line defeats the check (the statement edit tool allows a rename that keeps the line a charge).
 - **Owner decisions (document decision 31), all set to the cautious choice:** the 10% charge stays (waive it by deleting its line on the Applicant Statement); no second 10% when a returned loan lapses again; the borrower is not emailed; a part-paid loan returns to Partially Paid, not Unpaid.
 - **Tested:** 60 checks on a scratch demo database through the real routes and the real daily job (`/api/cron/reminders`), and the same suite with the cron guard removed fails exactly the three checks that depend on it. Browser: the button appears only on a delinquent loan, the panel, the toast, the status badge turning to Unpaid, and a 390 px frame (no horizontal overflow, 16 px fields, buttons side by side).
+
+## Personal loan legal fee: KES 1,000 everywhere (10 Dec 2026)
+
+- **Decision (user, after an assessment of the calculators):** a personal loan carries a flat KES 1,000 legal/administration fee, as the Personal Loan agreement the borrower accepts has always said (`backend/website/agreement_defaults.py`). Before this the SERVER charged 0 (a KES 25,000 loan paid out 24,250), the borrower calculator, Leo and the application page's fallback breakdown said 0 (`LOAN_SETTINGS.generalLoan.legalFees`), while the staff Personal and Gross tools, `/api/loans/calculate-gross`, the personal form's payload and these notes said 1,000.
+- **Server:** `create_application` sets `legal_fees` to `PERSONAL_LEGAL_FEE` (1,000) for every loan type except `salary_advance` (500, unchanged), so a KES 25,000 personal loan pays out 23,250. New guard for ALL loan types: a loan whose fees leave nothing (disbursement <= 0) is refused with 400 "That amount is too small to cover the fees." (the amend route already had it). The browser's own fee figures were and still are ignored; the server recomputes everything. Nothing is retroactive: personal loans created before the deploy keep legal 0, and ones still in review show 0 in the admin "Set loan terms" panel until the admin types 1,000 (the panel pre-fills the stored value).
+- **Frontend:** `configs/loanSettings.ts` `generalLoan.legalFees = 1000` feeds the borrower calculator, Leo, the form's estimate and `calculateGeneralLoan`. `minGeneralLoanAmount()` (1,100) in `lib/loanCalculations.ts`: `estimate()` returns null below it (Leo says the pay is too low), the borrower calculator floors its slider there and says why when the pay is too low (or the loan limit is under the minimum), the personal form's amount needs at least that (a zod `.min`). The form now sends `legal_fees` 1000 flat and the matching disbursement, and the dead "applied this month" logic is gone. The staff Personal tab has the fixed fee (the 1,000 / 500 selector is removed) and the Gross tab reads both loan types' fees from the settings.
+- **Demo:** `demo_data/ledger.py` (personal legal 1,000) and the demo Personal company record, so the demo matches the live behaviour. `backend/website/company.py` seeds a new install's Personal company with `legal_fee` 1000. The live Personal company record (Manage Companies) is decorative for real loans (only its rate is read) but `/api/loans/calculate?company=personal` reads its fees: set it to 1,000 there for consistency.
+- **Not changed, on purpose:** the salary-advance legal fee (500, charged every time) and its forms' "waived after the first application of a month" display (the server has never done it; owner decision 32); the staff Personal tab's optional "Admin & Access Fees (2%)" box (a what-if: the server charges no access fee on a personal loan); the unused `adminApi.setInterestRate` helper (already says 1,000).
+- **Traps met:** `lib/loanCalculations.ts` has Windows (CRLF) line endings: a Python `read_text` / `write_text` edit rewrites every line (505-line diff); edit it byte-safely. `GET /api/applications/<id>/amortization` has no caller, passes the stored fraction rate as a percent and has no ownership check (reported, not changed). The demo seeder's self-check "every due date is after its application date" fails in the early hours (before about 03:00 EAT) with or without this change.
+- **Tested:** 19 checks through the real create and HR-amend routes on a scratch DB (personal 25,000 -> legal 1,000 / receives 23,250; the browser's junk figures ignored; boundaries 500, 1,000, 1,030 refused, 1,031 and 1,100 accepted; HR personal loan; salary advance 20,000 unchanged at 18,500, 1,100 still works; HR amend to 40,000 keeps the 1,000; the gross route agrees with the server), 8 of 19 pass on the old server code. Node run of the TypeScript maths on the old and new versions: every salary-advance figure identical, personal figures 1,000 lower, nothing viable below 1,100. Browser (seeded demo): the borrower calculator for a personal borrower (pay 90,000 -> up to 25,000, receives 23,250, fees 1,750; pay 3,000 -> explains why), the staff Personal tab (23,250 / 27,500) and the Gross tab (net 23,250 -> 25,000.00). Type errors 92 before and after.
+- **Salary advance, same day (user: "the legal fee for salary advance is 500 and for personal is 1000"):** both amounts were already what the server charges, the calculators and the forms use. The one place that disagreed was the SALARY ADVANCE agreement's built-in text, "Legal Fees of KES 1,500" (`agreement_defaults.py`, the only occurrence in the repo): now 500. The built-in text is what borrowers see only until an admin PUBLISHES an edited agreement under Site content (version 1 and up); a published text is stored in the database and is not touched by a deploy, so check its fee line there. The debt dossier prints the built-in text for loans made before acceptances were recorded, so those now read 500, which is what was charged. The real Nakama and Ideon company seeds carry `legal_fee` 500 (decorative, new installs only; the live records are edited on Manage Companies; their `access_fee_rate` default is still 0 although the server charges 2% on a salary advance: same decorative category). Tested: the agreement served by `GET /api/site-content/agreement/<kind>` and the fee stored on a new application agree for both loan types (4 checks; the old text fails one).
