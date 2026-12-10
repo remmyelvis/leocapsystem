@@ -84,7 +84,7 @@ class Loan:
         sa = self.kind == "salary_advance"
         processing = money(self.amount * D("0.03"))
         access = money(self.amount * D("0.02")) if sa else D(0)
-        legal = D(500) if sa else D(0)
+        legal = D(500) if sa else D(1000)  # as the live server: 500 on a salary advance, 1,000 on a personal loan
         interest = money(self.amount * self.rate)
         pay = s["pay"]
         self.app = Application(

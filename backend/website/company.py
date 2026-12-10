@@ -23,7 +23,7 @@ def seed_default_companies():
             "interest_rate": 10.0,
             "processing_fee_rate": 3.0,
             "access_fee_rate": 0.0,
-            "legal_fee": 0.0,
+            "legal_fee": 500.0,
             "repayment_cycle": "monthly",
             "status": "active"
         },
@@ -34,7 +34,7 @@ def seed_default_companies():
             "interest_rate": 10.0,
             "processing_fee_rate": 3.0,
             "access_fee_rate": 0.0,
-            "legal_fee": 0.0,
+            "legal_fee": 500.0,
             "repayment_cycle": "monthly",
             "status": "active"
         },
@@ -45,7 +45,7 @@ def seed_default_companies():
             "interest_rate": 10.0,
             "processing_fee_rate": 3.0,
             "access_fee_rate": 0.0,
-            "legal_fee": 0.0,
+            "legal_fee": 1000.0,
             "repayment_cycle": "monthly",
             "status": "active"
         }

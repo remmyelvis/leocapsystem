@@ -163,6 +163,13 @@ export function calculateGeneralLoan(
   };
 }
 
+// The smallest personal loan that still pays something out: the fees come out of the loan, so below about KES 1,031
+// there is nothing left. Rounded up to a whole 100.
+export function minGeneralLoanAmount(): number {
+  const { processingFeeRate, accessFeeRate, legalFees } = LOAN_SETTINGS.generalLoan;
+  return Math.ceil(legalFees / (1 - processingFeeRate - accessFeeRate) / 100) * 100;
+}
+
 // ---------------------------------------------------------------------------
 // Salary Advance Breakdown from Admin-Approved Amount
 // Used when admin has overridden the calculated loan amount.

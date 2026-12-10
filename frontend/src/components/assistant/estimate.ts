@@ -1,4 +1,4 @@
-import { calculateSalaryAdvance, calculateSalaryAdvanceForAmount, estimateGeneralLoan } from "@/lib/loanCalculations";
+import { calculateSalaryAdvance, calculateSalaryAdvanceForAmount, estimateGeneralLoan, minGeneralLoanAmount } from "@/lib/loanCalculations";
 import { LOAN_SETTINGS } from "@/configs/loanSettings";
 
 // The assistant's "check my numbers": the same maths the application forms use (lib/loanCalculations.ts), fed one figure.
@@ -22,7 +22,8 @@ export function estimate(loan: Loan, pay: number): Estimate | null {
     return r.disbursementAmount > 0 ? { amount: r.loanAmount, fees: r.loanAmount - r.disbursementAmount, receive: r.disbursementAmount, repay: r.repaymentAmount } : null;
   }
   const r = estimateGeneralLoan(pay, pay, pay);
-  return r.estimatedDisbursement > 0 ? { amount: r.maxLoanAmount, fees: r.maxLoanAmount - r.estimatedDisbursement, receive: r.estimatedDisbursement } : null;
+  // below the smallest personal loan the fees (3% and a flat KES 1,000) leave nothing worth paying out, and the form refuses it
+  return r.estimatedDisbursement > 0 && r.maxLoanAmount >= minGeneralLoanAmount() ? { amount: r.maxLoanAmount, fees: r.maxLoanAmount - r.estimatedDisbursement, receive: r.estimatedDisbursement } : null;
 }
 
 /** What a chosen amount of this loan would pay out (and, for a salary advance, repay). Shared by the assistant and the borrower calculator. */

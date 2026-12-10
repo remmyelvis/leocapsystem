@@ -119,6 +119,7 @@ def personal_due_date():
     return datetime.now() + relativedelta(months=1)
 
 MAX_LOAN_AMOUNT = Decimal("1000000000")  # the amount columns hold at most 10 digits before the decimal point
+PERSONAL_LEGAL_FEE = Decimal("1000")  # the legal/administration fee of the Personal Loan agreement (agreement_defaults.py); keep in step with LOAN_SETTINGS.generalLoan.legalFees in the frontend
 
 
 def _actor():
@@ -257,10 +258,12 @@ def create_application():
         new_application.legal_fees = "500"
         legal = Decimal("500")
     else:
-        new_application.legal_fees = "0"
-        legal = Decimal("0")
+        new_application.legal_fees = str(PERSONAL_LEGAL_FEE)
+        legal = PERSONAL_LEGAL_FEE
 
     disbursement = round((amount - (processing + access + legal)), 2)
+    if disbursement <= 0:  # the fees come out of the loan: a very small one would pay out nothing (or less than nothing)
+        return jsonify({"message": "That amount is too small to cover the fees."}), 400
     new_application.disbursement_amount = str(disbursement)
 
     db.session.add(new_application)

@@ -3,6 +3,7 @@ import { Calculator, ArrowRight, Download } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { apiCall, downloadFile } from "@/lib/apiClient";
+import { LOAN_SETTINGS } from "@/configs/loanSettings";
 
 export default function CalculatorsPage() {
   const [activeModule, setActiveModule] = useState("1");
@@ -56,7 +57,7 @@ function PersonalLoanModule() {
   const [amount, setAmount] = useState<number | "">("");
   const [rate, setRate] = useState<number | "">("");
   const [includeAdmin, setIncludeAdmin] = useState(false);
-  const [legalFee, setLegalFee] = useState(1000);
+  const legalFee = LOAN_SETTINGS.generalLoan.legalFees; // flat on every personal loan: the agreement says so and the server charges it
 
   const processing = (Number(amount) || 0) * 0.03;
   const admin = includeAdmin ? (Number(amount) || 0) * 0.02 : 0;
@@ -76,13 +77,6 @@ function PersonalLoanModule() {
             <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Rate (%)</label>
             <input type="number" onWheel={(e) => e.currentTarget.blur()} value={rate === "" ? "" : rate} onChange={e => setRate(Number(e.target.value))} className="w-full mt-1 border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm bg-slate-50 font-medium" />
           </div>
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Legal Fees (1000 or 500)</label>
-            <select value={legalFee} onChange={e => setLegalFee(Number(e.target.value))} className="w-full mt-1 border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm bg-slate-50 font-medium">
-              <option value="1000">1,000</option>
-              <option value="500">500</option>
-            </select>
-          </div>
           <label className="flex items-center gap-2 mt-4 cursor-pointer">
             <input type="checkbox" checked={includeAdmin} onChange={e => setIncludeAdmin(e.target.checked)} className="rounded text-blue-600 focus:ring-blue-500" />
             <span className="text-sm font-semibold text-gray-700">Include Admin & Access Fees (2%)</span>
@@ -91,7 +85,7 @@ function PersonalLoanModule() {
         <div className="bg-blue-50 px-3 py-2.5 rounded-lg border border-blue-100 space-y-2">
           <div className="flex justify-between text-sm"><span className="text-slate-600">Processing Fees (3%)</span><span className="font-bold">{KES.format(processing)}</span></div>
           {includeAdmin && <div className="flex justify-between text-sm"><span className="text-slate-600">Admin Fees (2%)</span><span className="font-bold">{KES.format(admin)}</span></div>}
-          <div className="flex justify-between text-sm"><span className="text-slate-600">Legal Fees</span><span className="font-bold">{KES.format(legalFee)}</span></div>
+          <div className="flex justify-between text-sm"><span className="text-slate-600">Legal Fees (flat)</span><span className="font-bold">{KES.format(legalFee)}</span></div>
           <hr className="border-blue-200" />
           <div className="flex justify-between"><span className="font-semibold text-[13px] text-gray-700">Disbursement (Net)</span><span className="font-bold text-emerald-600 text-base">{Number(amount) > 0 ? KES.format(disbursement) : "—"}</span></div>
           <div className="flex justify-between"><span className="font-semibold text-[13px] text-gray-700">Repayment (Gross)</span><span className="font-bold text-amber-600 text-base">{Number(amount) > 0 ? KES.format(repayment) : "—"}</span></div>
@@ -149,7 +143,10 @@ function GrossLoanModule() {
   const [net, setNet] = useState<number | "">("");
   const [type, setType] = useState("personal");
 
-  const gross = type === "personal" ? ((Number(net) || 0) + 1000) / 0.97 : ((Number(net) || 0) + 500) / 0.95;
+  const g = LOAN_SETTINGS.generalLoan, a = LOAN_SETTINGS.salaryAdvance;
+  const gross = type === "personal"
+    ? ((Number(net) || 0) + g.legalFees) / (1 - g.processingFeeRate - g.accessFeeRate)
+    : ((Number(net) || 0) + a.legalCharge) / (1 - a.processingFeeRate - a.accessFeeRate);
 
   return (
     <div className="space-y-4">

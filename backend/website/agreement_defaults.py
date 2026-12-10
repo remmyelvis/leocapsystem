@@ -21,7 +21,7 @@ SALARY_ADVANCE = {
             'The Borrower acknowledges that approval is subject to employment verification under the Memorandum of Understanding between the Lender and {{employer}}.',
             'The Borrower shall pay:',
             'A processing fee of 3%, An Admin & Access Fee of 2% of the Loan Amount, and',
-            'Legal Fees of KES 1,500',
+            'Legal Fees of KES 500',
             'These fees may be deducted upfront from the Loan Amount prior to disbursement.',
         ]},
         {"title": 'B. LOAN LIMIT', "body": [

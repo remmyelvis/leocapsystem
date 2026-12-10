@@ -5,6 +5,7 @@ import { useSession } from "@/contexts/AuthContext";
 import { useApplicantProfileStore } from "@/store/applicantProfileStore";
 import { Button } from "@/components/ui/button";
 import { LOAN_SETTINGS } from "@/configs/loanSettings";
+import { minGeneralLoanAmount } from "@/lib/loanCalculations";
 import { estimate, kes, parsePay, quote, type Loan } from "@/components/assistant/estimate";
 
 // "How much could I get?": the borrower's own calculator (the page used to be the staff calculator, with its rates and fee switches). One figure
@@ -23,11 +24,15 @@ export default function BorrowerCalculatorPage() {
   const best = typeof pay === "number" ? estimate(loan, pay) : null;
   // the most they can ask for: their pay allows it, and an admin-set limit can lower it
   const allowed = best ? (limit && limit > 0 ? Math.min(best.amount, limit) : best.amount) : 0;
-  const top = allowed >= 100 ? Math.floor(allowed / 100) * 100 : 0;
-  const low = Math.min(1000, top);
+  // the smallest amount that pays something out: a personal loan's fees (3% and a flat KES 1,000) leave nothing below about KES 1,031
+  const min = loan === "personal" ? minGeneralLoanAmount() : 100;
+  const top = allowed >= min ? Math.floor(allowed / 100) * 100 : 0;
+  const low = Math.min(Math.max(1000, min), top);
   const amount = top ? Math.min(Math.max(pick ?? top, low), top) : 0;
   const q = top ? quote(loan, amount) : null;
   const limited = Boolean(best && limit && limit > 0 && limit < best.amount);
+  const tooLow = typeof pay === "number" && !q; // a valid pay figure, but nothing worth paying out after the fees
+  const limitTooLow = Boolean(tooLow && best && limit && limit > 0 && limit < min);
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4 p-4 sm:p-6">
@@ -63,8 +68,16 @@ export default function BorrowerCalculatorPage() {
           <span className="grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-brand-blue">
             <Calculator className="h-6 w-6" aria-hidden />
           </span>
-          <p className="text-[14px] font-semibold text-slate-800">Enter your pay to see what you could get</p>
-          <p className="text-[13px] text-slate-500">Nothing is saved or sent anywhere.</p>
+          <p className="text-[14px] font-semibold text-slate-800">{tooLow ? "Your pay is too low for this loan" : "Enter your pay to see what you could get"}</p>
+          <p className="text-[13px] text-slate-500">
+            {limitTooLow
+              ? `Your loan limit (${kes(limit as number)}) is below the smallest loan, ${kes(min)}.`
+              : tooLow
+                ? loan === "personal"
+                  ? `A personal loan has to be at least ${kes(min)} to cover its fees, and your pay does not reach that.`
+                  : "After its fees there would be nothing left to pay out."
+                : "Nothing is saved or sent anywhere."}
+          </p>
         </div>
       ) : (
         <div className="space-y-4 rounded-2xl bg-white p-4 shadow-card ring-1 ring-slate-200/80" aria-live="polite">

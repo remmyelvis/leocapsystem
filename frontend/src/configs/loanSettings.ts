@@ -21,8 +21,8 @@ export const LOAN_SETTINGS = {
   generalLoan: {
     /** Processing fee percentage (3%) */
     processingFeeRate: 0.03,
-    /** Legal fees flat fee (KES) - default 0, editable by admin */
-    legalFees: 0,
+    /** Legal / administration fee, flat (KES 1,000): the Personal Loan agreement says so and the server charges the same (PERSONAL_LEGAL_FEE in application.py). Keep the two in step. */
+    legalFees: 1000,
     /** Access fee percentage - default 0, editable by admin */
     accessFeeRate: 0,
     /** Default interest rate when admin hasn't set one */

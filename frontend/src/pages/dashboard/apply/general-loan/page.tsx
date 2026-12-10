@@ -1,6 +1,6 @@
 
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -22,7 +22,8 @@ import {
   Loader2,
   Upload,
 } from "lucide-react";
-import { estimateGeneralLoan, formatKES } from "@/lib/loanCalculations";
+import { estimateGeneralLoan, formatKES, minGeneralLoanAmount } from "@/lib/loanCalculations";
+import { LOAN_SETTINGS } from "@/configs/loanSettings";
 import { applicationApi, type CreateApplicationPayload } from "@/lib/applicationApi";
 import { useAgreement, useAgreementChanged } from "@/hooks/useAgreement";
 import { agreementChanged } from "@/lib/agreementText";
@@ -87,7 +88,8 @@ const step5Schema = z.object({
   }),
   amountApplied: z
     .number({ error: "Please enter a valid amount in KES" })
-    .positive("Amount must be greater than 0"),
+    .positive("Amount must be greater than 0")
+    .min(minGeneralLoanAmount(), `The smallest personal loan is KES ${minGeneralLoanAmount().toLocaleString("en-KE")}: its fees come out of the loan.`),
   loanPurpose: z.string().min(2, "Please describe the purpose of the loan"),
   loanProduct: z.enum(["1_month_flat", "6_months_reducing"]).default("1_month_flat"),
   durationMonths: z.number().min(1).max(6).default(1),
@@ -223,7 +225,6 @@ export default function GeneralLoanPage() {
   const navigate = useNavigate();
   const { data: session } = useSession();
   const addApplication = useLoanStore((s) => s.addApplication);
-  const applications = useLoanStore((s) => s.applications);
 
   const profileCompletion = useProfileCompletion();
   const getProfile = useApplicantProfileStore((s) => s.getProfile);
@@ -235,21 +236,6 @@ export default function GeneralLoanPage() {
       navigate("/dashboard/apply");
     }
   }, [profileCompletion.isComplete, navigate]);
-
-  // Check if user has applied this calendar month (legal fee waiver)
-  const hasAppliedThisMonth = useMemo(() => {
-    const userId = session?.user?.id;
-    if (!userId) return false;
-    const now = new Date();
-    return applications.some((app) => {
-      if (app.userId !== userId) return false;
-      const submitted = new Date(app.submittedAt);
-      return (
-        submitted.getFullYear() === now.getFullYear() &&
-        submitted.getMonth() === now.getMonth()
-      );
-    });
-  }, [applications, session?.user?.id]);
 
   const [currentStep, setCurrentStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -395,11 +381,11 @@ export default function GeneralLoanPage() {
         loan_type: "personal",
         amount_applied: String(data.amountApplied),
         processing_fees: String(Math.round(data.amountApplied * 0.03)),
-        legal_fees: hasAppliedThisMonth ? "0" : "1000",
+        legal_fees: String(LOAN_SETTINGS.generalLoan.legalFees), // a flat KES 1,000 on every personal loan, as the agreement says (the server sets the real figures)
         access_fees: "0",
         interest_rate: "0.1",
         disbursement_amount: String(
-          Math.round(data.amountApplied - data.amountApplied * 0.03 - (hasAppliedThisMonth ? 0 : 1000))
+          Math.round(data.amountApplied - data.amountApplied * 0.03 - LOAN_SETTINGS.generalLoan.legalFees)
         ),
         total_repayment_amount: String(Math.round(data.amountApplied * 1.1)),
         is_first_time_applicant: "False",
