@@ -61,12 +61,11 @@ const pct = (rate: number) => `${Math.round(rate * 10000) / 100}%`;
 function PersonalLoanModule() {
   const [amount, setAmount] = useState<number | "">("");
   const [rate, setRate] = useState<number | "">("");
-  const [includeAdmin, setIncludeAdmin] = useState(false);
-  const legalFee = LOAN_SETTINGS.generalLoan.legalFees; // flat on every personal loan: the agreement says so and the server charges it
+  // what the server charges on a personal loan: the processing fee and the flat legal fee, and no access fee (so none is offered here)
+  const legalFee = LOAN_SETTINGS.generalLoan.legalFees;
 
   const processing = (Number(amount) || 0) * LOAN_SETTINGS.generalLoan.processingFeeRate;
-  const admin = includeAdmin ? (Number(amount) || 0) * 0.02 : 0;
-  const disbursement = (Number(amount) || 0) - legalFee - processing - admin;
+  const disbursement = (Number(amount) || 0) - legalFee - processing;
   const repayment = (Number(amount) || 0) * (1 + (Number(rate) || 0) / 100);
 
   return (
@@ -82,14 +81,9 @@ function PersonalLoanModule() {
             <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Rate (%)</label>
             <input type="number" onWheel={(e) => e.currentTarget.blur()} value={rate === "" ? "" : rate} onChange={e => setRate(Number(e.target.value))} className="w-full mt-1 border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm bg-slate-50 font-medium" />
           </div>
-          <label className="flex items-center gap-2 mt-4 cursor-pointer">
-            <input type="checkbox" checked={includeAdmin} onChange={e => setIncludeAdmin(e.target.checked)} className="rounded text-blue-600 focus:ring-blue-500" />
-            <span className="text-sm font-semibold text-gray-700">Include Admin & Access Fees (2%)</span>
-          </label>
         </div>
         <div className="bg-blue-50 px-3 py-2.5 rounded-lg border border-blue-100 space-y-2">
           <div className="flex justify-between text-sm"><span className="text-slate-600">Processing Fees ({pct(LOAN_SETTINGS.generalLoan.processingFeeRate)})</span><span className="font-bold">{KES.format(processing)}</span></div>
-          {includeAdmin && <div className="flex justify-between text-sm"><span className="text-slate-600">Admin Fees (2%)</span><span className="font-bold">{KES.format(admin)}</span></div>}
           <div className="flex justify-between text-sm"><span className="text-slate-600">Legal Fees (flat)</span><span className="font-bold">{KES.format(legalFee)}</span></div>
           <hr className="border-blue-200" />
           <div className="flex justify-between"><span className="font-semibold text-[13px] text-gray-700">Disbursement (Net)</span><span className="font-bold text-emerald-600 text-base">{Number(amount) > 0 ? KES.format(disbursement) : "—"}</span></div>
