@@ -285,6 +285,7 @@ def _get_loan_data_from_request():
 
 
 @loan_calc_bp.route('/loans/calculate', methods=['POST', 'GET'])
+@jwt_required()
 def simulate_loan():
     """
     Public/Protected calculation API for frontend loan calculators and previews.
@@ -310,6 +311,7 @@ def _download(data, mimetype, filename):
 
 
 @loan_calc_bp.route('/loans/amortization/pdf', methods=['POST'])
+@jwt_required()
 def export_amortization_pdf():
     from reportlab.lib.pagesizes import A4
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
@@ -443,6 +445,7 @@ def export_amortization_pdf():
 
 
 @loan_calc_bp.route('/loans/amortization/excel', methods=['POST'])
+@jwt_required()
 def export_amortization_excel():
     from openpyxl.styles import Font, PatternFill, Alignment
     import openpyxl
@@ -503,6 +506,7 @@ def export_amortization_excel():
 
 
 @loan_calc_bp.route('/loans/calculate-gross', methods=['POST', 'GET'])
+@jwt_required()
 def calculate_gross_loan():
     """Calculate the required Gross Loan amount to receive a specific Net Disbursement."""
     data = request.get_json(silent=True) or {}
@@ -534,6 +538,7 @@ def calculate_gross_loan():
         return jsonify({"message": "Failed to calculate gross loan", "error": str(e)}), 400
 
 @loan_calc_bp.route('/loans/simulate-salary-advance', methods=['POST', 'GET'])
+@jwt_required()
 def simulate_salary_advance():
     """Simulate Salary Advance Loan based on 3 months net salary."""
     data = request.get_json(silent=True) or {}
