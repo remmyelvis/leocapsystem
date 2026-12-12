@@ -79,11 +79,21 @@ export interface ApplicationDetails {
   /** The borrower's OTHER loans that are part paid, late or in default (the loan page, admins only). */
   /** What the borrower accepted when applying (null for an application made before acceptances were recorded). Admins only. */
   agreement?: AgreementSummary | null;
+  demand_notice?: DemandNotice | null;
   owing_elsewhere?: { id: string; balance_owed: number; repayment_status: string; due_date: string | null }[];
   disbursed_at?: string | null; // when the loan was disbursed; null for loans that were disbursed before this was recorded
   disbursed_at_source?: "entered" | "history" | null; // a date typed in by an admin, or the one the loan's change history has
   created_at?: string;
   documents?: ApplicationDocument[];
+}
+
+/** The demand notice in force on a loan in default (admins only; null when there is none). Dates are server dates: issued_at is a date and time, deadline is YYYY-MM-DD. */
+export interface DemandNotice {
+  issued_at: string;
+  deadline: string;
+  days_left: number; // negative once the period has ended
+  ended: boolean;
+  emailed_at: string | null; // when it was last emailed to the borrower
 }
 
 export interface AgreementSummary {

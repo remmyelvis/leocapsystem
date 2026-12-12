@@ -56,9 +56,11 @@ const localNow = () => {
   return d.toISOString().slice(0, 16);
 };
 
-// What the server says returning a delinquent loan would do (GET /api/applications/undo-delinquent/<id>)
+// What the server says returning a delinquent loan, or reinstating one in default, would do (GET /api/applications/undo-delinquent/<id>)
 interface UndoPreview {
   status_after: "unpaid" | "partially_paid";
+  state: "delinquent" | "defaulted" | "escalated" | "in default and part paid"; // what the loan is now
+  in_default: boolean; // true for a loan in default: it is reinstated (its loan status goes back to disbursed), not just returned to unpaid
   balance_owed: number;
   late_charge: number;
   collection_fee: number;
@@ -69,6 +71,8 @@ interface UndoPreview {
 
 // A server date (YYYY-MM-DD) as "21 Nov 2026"
 const dayLabel = (value: string) => new Date(`${value}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+const UNDO_STATE_LABEL: Record<string, string> = { delinquent: "Delinquent", defaulted: "Defaulted", escalated: "Escalated", "in default and part paid": "in default (part paid)" };
 
 const PAYMENT_STATUS_MAP: Record<string, { label: string; style: string }> = {
   "unpaid": { label: "Unpaid", style: "bg-orange-100 text-orange-700" },
@@ -154,6 +158,7 @@ export default function ApplicationDetailPage() {
   const [undoPreview, setUndoPreview] = useState<UndoPreview | null>(null);
   const [undoDate, setUndoDate] = useState("");
   const [undoReason, setUndoReason] = useState("");
+  const [confirmEmailNotice, setConfirmEmailNotice] = useState(false);
 
   const [activeDeclineForm, setActiveDeclineForm] = useState<"top" | "bottom" | null>(null);
   const [declineReason, setDeclineReason] = useState("");
@@ -597,7 +602,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
         refetch();
         return;
       }
-      toast.success(`Loan returned to ${undoPreview.status_after === "partially_paid" ? "Partially Paid" : "Unpaid"}. The new due date is ${dayLabel(undoDate)}.`);
+      toast.success(`Loan ${undoPreview.in_default ? "reinstated as" : "returned to"} ${undoPreview.status_after === "partially_paid" ? "Partially Paid" : "Unpaid"}. The new due date is ${dayLabel(undoDate)}.`);
       closeUndo();
       refetch();
     } catch {
@@ -608,6 +613,26 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
   };
 
   const undoLabel = undoPreview?.status_after === "partially_paid" ? "Partially Paid" : "Unpaid";
+
+  // Emails the borrower the demand notice (the letter and its statement). Only this button sends it: the platform never does by itself.
+  const handleEmailNotice = async () => {
+    if (!app) return;
+    setUpdating(true);
+    try {
+      const { data, error } = await apiCall<{ message: string }>(`/api/applications/email-notice/${app.id}`, { method: "POST" });
+      if (error) {
+        toast.error(error);
+        return;
+      }
+      toast.success(data?.message ?? "Demand notice emailed");
+      setConfirmEmailNotice(false);
+      refetch();
+    } catch {
+      toast.error("Something went wrong. Please try again.");
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   const handleRepaymentAction = async (action: "default" | "paid" | "escalate") => {
     if (!app) return;
@@ -876,6 +901,9 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
   const isRateDeclined = normalizedStatus === "rate_declined";
   const isDisbursed = normalizedStatus === "disbursed";
   const normalizedRepaymentStatus = (app.repaymentStatus || "").toLowerCase();
+  // A loan marked as default has the loan status "defaulted": it still owes, so it keeps its repayment actions (payments, penalty, reinstating)
+  const isOpenLoan = isDisbursed || normalizedStatus === "defaulted";
+  const inDefault = normalizedRepaymentStatus === "defaulted" || normalizedRepaymentStatus === "escalated" || (normalizedStatus === "defaulted" && normalizedRepaymentStatus !== "paid");
 
   // Check if this is a personal/general loan (not salary advance)
   const isPersonalLoan = app.loanType?.toLowerCase() === "personal" || app.loanType?.toLowerCase() === "general";
@@ -1085,10 +1113,10 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
             </>
           )}
 
-          {/* Repayment Actions for Disbursed Loans */}
-          {isDisbursed && (
+          {/* Repayment Actions for Disbursed Loans, and for loans in default (they still owe) */}
+          {isOpenLoan && (
             <>
-              {(normalizedRepaymentStatus === "unpaid" || normalizedRepaymentStatus === "partially_paid" || normalizedRepaymentStatus === "delinquent") && (
+              {(normalizedRepaymentStatus === "unpaid" || normalizedRepaymentStatus === "partially_paid" || normalizedRepaymentStatus === "delinquent") && normalizedStatus !== "defaulted" && (
                 <Button
                   onClick={() => handleRepaymentAction("default")}
                   disabled={updating}
@@ -1099,7 +1127,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                 </Button>
               )}
 
-              {normalizedRepaymentStatus === "delinquent" && (
+              {(normalizedRepaymentStatus === "delinquent" || inDefault) && (
                 <Button
                   onClick={openUndo}
                   disabled={updating}
@@ -1107,7 +1135,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                   className="rounded-lg font-bold"
                 >
                   <RotateCcw className="mr-1.5 h-4 w-4" />
-                  Return to Unpaid
+                  {inDefault ? "Reinstate loan" : "Return to Unpaid"}
                 </Button>
               )}
               
@@ -1126,8 +1154,8 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                     <CheckCircle2 className="mr-1.5 h-4 w-4" />
                     Mark as Partially Paid
                   </Button>
-                  {/* Rollover interest is not offered on a delinquent loan: its 15% collection fee was already added */}
-                  {normalizedRepaymentStatus !== "delinquent" && (
+                  {/* Rollover interest is not offered on a delinquent loan or one in default: its collection fee is added or already added */}
+                  {normalizedRepaymentStatus !== "delinquent" && !inDefault && (
                     <Button
                       onClick={() => {
                         setShowChargeInterest(!showChargeInterest);
@@ -1395,18 +1423,66 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
         </div>
       )}
 
+      {app.demandNotice && (() => {
+        const notice = app.demandNotice;
+        const days = Math.abs(notice.days_left);
+        const chip = notice.ended
+          ? { text: `Ended ${days} day${days === 1 ? "" : "s"} ago`, style: "bg-red-100 text-red-800" }
+          : { text: notice.days_left === 0 ? "Last day to pay" : `${days} day${days === 1 ? "" : "s"} left`, style: "bg-amber-100 text-amber-900" };
+        return (
+          <div className={`rounded-lg border p-4 mt-4 ${notice.ended ? "bg-red-50 border-red-200" : "bg-amber-50 border-amber-200"}`}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-sm font-bold text-slate-900">Demand notice</h3>
+              <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${chip.style}`}>{chip.text}</span>
+            </div>
+            <p className="mt-2 text-[13px] text-slate-800">
+              Issued <span className="font-semibold">{dayLabel(notice.issued_at.slice(0, 10))}</span>. The borrower was given until{" "}
+              <span className="font-semibold">{dayLabel(notice.deadline)}</span> to pay the balance owed of{" "}
+              <span className="font-semibold tabular-nums">{KES.format(app.balanceOwed)}</span>.
+              {notice.ended && " The period has ended: record any payment, or reinstate the loan on a new date if you have agreed a plan with the borrower."}
+            </p>
+            <p className="mt-1 text-[13px] text-slate-800">
+              {notice.emailed_at ? <>Emailed to the borrower on <span className="font-semibold">{dayLabel(notice.emailed_at.slice(0, 10))}</span>.</> : "Not emailed to the borrower yet."}
+            </p>
+            {!confirmEmailNotice ? (
+              <Button variant="outline" onClick={() => setConfirmEmailNotice(true)} disabled={updating || !app.email} className="mt-3 rounded-lg font-bold">
+                <Mail className="mr-1.5 h-4 w-4" />
+                {notice.emailed_at ? "Email it again" : "Email notice to borrower"}
+              </Button>
+            ) : (
+              <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-3">
+                <p className="text-[13px] text-slate-800">
+                  Email the demand letter and statement to <span className="font-semibold break-all">{app.email}</span>?
+                </p>
+                <div className="flex gap-2">
+                  <Button variant="outline" onClick={() => setConfirmEmailNotice(false)} disabled={updating} className="rounded-lg">
+                    Cancel
+                  </Button>
+                  <Button onClick={handleEmailNotice} disabled={updating} className="bg-brand-blue hover:bg-slate-800 text-white rounded-lg font-bold">
+                    Send now
+                  </Button>
+                </div>
+              </div>
+            )}
+            {!app.email && <p className="mt-2 text-xs text-slate-700">The borrower has no email address on file.</p>}
+          </div>
+        );
+      })()}
+
       {showUndo && undoPreview && (
         <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 mt-4">
-          <h3 className="text-sm font-bold text-slate-900 mb-2">Return to {undoLabel}</h3>
+          <h3 className="text-sm font-bold text-slate-900 mb-2">{undoPreview.in_default ? "Reinstate loan" : `Return to ${undoLabel}`}</h3>
           <ul className="list-disc pl-5 space-y-1 mb-3 text-[13px] text-slate-800">
             <li>
-              The loan goes from Delinquent back to <span className="font-semibold">{undoLabel}</span>
-              {undoPreview.status_after === "partially_paid" && " (its statement already holds a payment)"}. Use it for the unexpected cases, such as a payment that was
-              not recorded or a loan flagged by mistake.
+              The loan goes from {UNDO_STATE_LABEL[undoPreview.state] ?? undoPreview.state} back to <span className="font-semibold">{undoLabel}</span>
+              {undoPreview.status_after === "partially_paid" && " (its statement already holds a payment)"}.{" "}
+              {undoPreview.in_default
+                ? "It is looked after by the daily check again, like any open loan. Use it when the borrower has agreed a plan with you, or when the default was a mistake."
+                : "Use it for the unexpected cases, such as a payment that was not recorded or a loan flagged by mistake."}
             </li>
             <li>
               Nothing else changes: the balance owed stays <span className="font-semibold tabular-nums">{KES.format(undoPreview.balance_owed)}</span>, and the borrower is not
-              emailed.
+              emailed.{undoPreview.in_default && " The default stays on the borrower's record."}
             </li>
             {undoPreview.late_charge > 0 && (
               <li>
@@ -1417,6 +1493,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
             {undoPreview.collection_fee > 0 && (
               <li>
                 The collection fee of <span className="font-semibold tabular-nums">{KES.format(undoPreview.collection_fee)}</span> stays on the statement too.
+                {undoPreview.in_default && " To waive it, delete that line on the Applicant Statement."}
               </li>
             )}
             <li>
@@ -1458,7 +1535,7 @@ const [auditTrail, setAuditTrail] = useState<any[]>([]);
                 disabled={updating || !undoDate || undoReason.trim().length < 3}
                 className="flex-1 sm:flex-none bg-brand-blue hover:bg-slate-800 text-white rounded-lg font-bold"
               >
-                Return to {undoLabel}
+                {undoPreview.in_default ? `Reinstate as ${undoLabel}` : `Return to ${undoLabel}`}
               </Button>
             </div>
           </div>
