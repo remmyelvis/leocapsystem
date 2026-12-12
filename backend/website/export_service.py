@@ -668,6 +668,21 @@ def generate_demand_letter_elements(app, applicant):
     
     return elements
 
+def generate_demand_letter_pdf(app, applicant):
+    """The demand letter and its statement of account on their own, the PDF that is emailed to the borrower. Never the debt dossier:
+    that holds the borrower's ID copies and the internal profile."""
+    from reportlab.platypus import SimpleDocTemplate, PageBreak
+    from reportlab.lib.pagesizes import A4
+    import io
+
+    elements = generate_demand_letter_elements(app, applicant)
+    if elements and isinstance(elements[-1], PageBreak):  # the page break is for the dossier that carries on after the letter
+        elements.pop()
+    buffer = io.BytesIO()
+    SimpleDocTemplate(buffer, pagesize=A4, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40, title=f"Demand Notice - {applicant.name}").build(elements)
+    return buffer.getvalue()
+
+
 def generate_debt_dossier_pdf(app, applicant, statements, docs, include_demand=False):
 
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, Image as RLImage, KeepTogether

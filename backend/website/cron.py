@@ -1,3 +1,4 @@
+import logging
 import os
 from hmac import compare_digest
 
@@ -16,6 +17,55 @@ try:
 except ValueError:
     LATE_CHARGE_FROM = datetime(2026, 10, 26)
 LATE_CHARGE_MEMO = "Late Payment Charge"  # the statement line the charge is recorded under
+
+def _alert_ended_notices():
+    """Once per demand notice: when its period has run out and the loan still owes money, tell the owner (his phone and OWNER_EMAIL) in one
+    message for all such loans. The borrower is never emailed from here. A loan's history row says the owner was told, so the next day's run
+    skips it; the row is written only if a message really went out, so a failed send is tried again tomorrow. Returns how many loans were reported."""
+    from sqlalchemy import or_
+    from website.application import add_history_note, demand_notice, latest_history, _balance_owed
+    from website.notifications import owner_addresses
+    from website.owner_alert import notify_notice_ended
+    from website.password_reset import frontend_url
+
+    items = []
+    loans = Application.query.filter(or_(Application.loan_status == 'defaulted', Application.repayment_status == 'escalated'),
+                                     Application.repayment_status != 'paid').all()
+    for loan in loans:
+        notice = demand_notice(loan)
+        if not notice or not notice['ended']:
+            continue
+        issued = datetime.fromisoformat(notice['issued_at'])
+        told = latest_history(loan, 'demand_notice', 'period_ended')
+        owed = _balance_owed(loan)
+        if (told is not None and told >= issued) or owed <= 0:
+            continue
+        borrower = Applicant.query.get(loan.applicant_id)
+        items.append({'id': loan.id, 'loan': loan, 'name': borrower.name if borrower else 'A borrower', 'balance': owed, 'issued': issued,
+                      'deadline': datetime.fromisoformat(notice['deadline']),
+                      'emailed_at': datetime.fromisoformat(notice['emailed_at']) if notice['emailed_at'] else None})
+    if not items:
+        return 0
+
+    told_by_phone = notify_notice_ended(items)
+    told_by_email = False
+    rows = ''.join(
+        f"<li><b>{i['name']}</b>: KES {i['balance']:,.2f} still owed. Notice issued {i['issued']:%d %b}, ended {i['deadline']:%d %b} "
+        f"({'emailed to the borrower on ' + format(i['emailed_at'], '%d %b') if i['emailed_at'] else 'not emailed to the borrower'}). "
+        f"<a href=\"{frontend_url()}/admin/applications/{i['id']}\">Open the loan</a></li>" for i in items)
+    body = (f"The demand notice period has ended with money still owed on {len(items)} loan{'s' if len(items) != 1 else ''}:<br/><ul>{rows}</ul>"
+            f"Open a loan to decide: reinstate it on a new date, write it off, or take it further.")
+    for address in owner_addresses():
+        ok, _ = send_audited(address, "Demand notice period ended", body, html=True, purpose="an ended demand notice alert", mask=False)
+        told_by_email = told_by_email or ok
+    if not (told_by_phone or told_by_email):
+        return 0
+    for item in items:
+        add_history_note(item['loan'], 'demand_notice', 'period_ended', 'system (daily check)', 'system', 'Leocap Invest',
+                         'The demand notice period ended with the loan still unpaid: the owner was told.')
+    db.session.commit()
+    return len(items)
+
 
 @cron_bp.route('/reminders', methods=['POST', 'GET'])
 def run_reminders():
@@ -73,12 +123,14 @@ def run_reminders():
         # the loan's repayment amount stays the contract total. The 15% collection fee is NOT charged here: it follows the demand notice,
         # so it is charged when an admin escalates the loan (application.py, escalate).
         elif days_diff <= -8 and app.repayment_status != 'delinquent':
-            app.repayment_status = 'delinquent'
-
             from decimal import Decimal
+            from website.application import update_repayment_status  # application.py imports this module, so not at the top
             outstanding = Decimal(app.outstanding_balance) if app.outstanding_balance else Decimal(app.repayment_amount)
             late_charge = round(outstanding * Decimal('0.10'), 2) if late_terms else Decimal('0') # 10% late-payment charge
             app.outstanding_balance = str(round(outstanding + late_charge, 2))
+            update_repayment_status(
+                app, 'delinquent', "system (daily check)", "system", "Leocap Invest", commit=False,
+                notes=f"Marked delinquent by the daily check: more than 7 days past the due date of {app.due_date:%d %b %Y}." + (f" Late-payment charge of KES {late_charge:,.2f} added." if late_charge else ""))
 
             subject = "NOTICE OF DELINQUENCY"
             applied = f" A late-payment charge of KES {late_charge:,.2f} has been applied." if late_charge else ""
@@ -108,8 +160,15 @@ def run_reminders():
                 pass
                 
     db.session.commit()
+    try:  # a problem here must never undo or hide the reminders above
+        notices_ended = _alert_ended_notices()
+    except Exception:
+        db.session.rollback()
+        logging.exception("Could not check the demand notice periods")
+        notices_ended = 0
     return jsonify({
         "message": "Cron execution complete", 
         "emails_sent": count_sent, 
-        "delinquent_marked": count_delinquent
+        "delinquent_marked": count_delinquent,
+        "demand_notices_ended": notices_ended
     }), 200

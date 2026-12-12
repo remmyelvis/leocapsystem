@@ -67,15 +67,20 @@ def team_recipients(applicant, already):
     return list(found.values())
 
 
-def owner_recipients(applicant, already):
-    """The owner is copied on every new application: the OWNER_EMAIL setting in the server .env (one address, or several
-    separated by commas). Nothing is sent when it is not set. Never the applicant, and no address that is already getting a notice."""
-    skip = {(applicant.email or "").strip().lower(), *(a.lower() for a in already)}
+def owner_addresses():
+    """The OWNER_EMAIL setting in the server .env: one address, or several separated by commas; empty when it is not set."""
     found = {}
     for address in re.split(r"[,;\s]+", os.getenv("OWNER_EMAIL") or ""):
-        if _ADDRESS.match(address) and address.lower() not in skip:
+        if _ADDRESS.match(address):
             found.setdefault(address.lower(), address)
     return list(found.values())
+
+
+def owner_recipients(applicant, already):
+    """The owner is copied on every new application at owner_addresses(). Nothing is sent when it is not set. Never the applicant,
+    and no address that is already getting a notice."""
+    skip = {(applicant.email or "").strip().lower(), *(a.lower() for a in already)}
+    return [address for address in owner_addresses() if address.lower() not in skip]
 
 
 def _deliver(kind, messages, mask_address=False):

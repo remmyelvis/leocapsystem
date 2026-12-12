@@ -254,6 +254,9 @@ def _backdate_job_charges(w, loan):
                                        StatementEntry.memo.in_(["Delinquency Collection Fee", "Late Payment Charge"])).order_by(StatementEntry.date).all()
     for i, row in enumerate(rows):
         row.date = charged_on + timedelta(seconds=i)
+    from website.models import ApplicationAudit
+    for step in ApplicationAudit.query.filter(ApplicationAudit.application_id == app.id, ApplicationAudit.changed_by_role == "system").all():
+        step.changed_at = charged_on + timedelta(minutes=1)  # the job's history row (unpaid > delinquent), dated like its charge
     notices = AuditLog.query.filter(AuditLog.entity_id == app.id, AuditLog.description.like("Emailed a delinquency notice%")).all()
     for log in notices:
         log.created_at = charged_on + timedelta(minutes=2)

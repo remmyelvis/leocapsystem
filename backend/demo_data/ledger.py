@@ -207,6 +207,7 @@ class Loan:
         self.ctx.log("POST", f"/api/applications/penalty/{self.app.id}", by, when, fields=["amount", "date", "description"])
 
     def default(self, by, when):
+        self.audit("repayment_status", self.app.repayment_status, "defaulted", by, when, "Marked as defaulted")
         self.app.repayment_status = "defaulted"
         self.set_loan_status("defaulted", by, when, "Marked as defaulted")
         self.ctx.log("PATCH", f"/api/applications/default/{self.app.id}", by, when)
@@ -215,6 +216,8 @@ class Loan:
         """Issue the demand notice the way the Escalate button does: the 15% collection fee follows the notice, so it is charged now, once,
         on what is owed (it is no longer charged by the daily job on day 8)."""
         self.row("Delinquency Collection Fee", debit=money(max(self.balance, D(0)) * D("0.15")), when=when)
+        self.audit("repayment_status", self.app.repayment_status, "escalated", by, when,
+                   f"Escalated (demand notice issued): the borrower was given 7 days to pay, until {when + timedelta(days=7):%d %b %Y}.")
         self.app.repayment_status = "escalated"
         self.ctx.log("POST", f"/api/applications/escalate/{self.app.id}", by, when, action=AuditAction.UPDATE)
 

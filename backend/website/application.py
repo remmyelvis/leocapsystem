@@ -14,7 +14,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from website.export_service import export_applicant, export_statement
-from website.system_email_utils import send_email_smtp
+from website.system_email_utils import send_email_smtp, send_audited, mask_address
 from website.models import Application, Applicant, ApplicationDocument, HrEmail, Email, ApplicationAudit, User, StatementEntry, Company, ApplicantDocument
 from website import agreements
 from website import db, Config
@@ -105,6 +105,18 @@ def update_repayment_status(
         db.session.commit()
     return True
 
+
+
+def add_history_note(application, field_name, status, who, role, company, notes):
+    """A history row for something that happened to the loan without a status changing (the old and new status are the same word, so the
+    Audit Trail shows the note). Not committed: the caller commits with its own change."""
+    amount = float(application.amount_applied or 0)
+    repayment = float(application.repayment_amount or 0)
+    db.session.add(ApplicationAudit(
+        application_id=application.id, application_old_loan_amount=amount, application_new_loan_amount=amount,
+        application_old_repayment_amount=repayment, application_new_repayment_amount=repayment,
+        field_name=field_name, old_status=status, new_status=status, changed_by_email=who, changed_by_role=role,
+        changed_by_company=company or "Leocap Invest", notes=notes))
 
 
 from dateutil.relativedelta import relativedelta
@@ -618,7 +630,8 @@ def mark_as_partially_paid(application_id):
     # A delinquent loan stays delinquent while it is paid down. The daily reminder job only looks at unpaid and
     # part-paid loans, so turning it back into partially_paid would make the job add the late-payment charge again.
     new_status = "delinquent" if status == "delinquent" else "partially_paid"
-    app.repayment_status = new_status
+    # update_repayment_status below sets it: setting it here first would be flushed by the queries in between, and the loan's history
+    # would then read the new status as the old one (escalated > partially_paid was logged as partially_paid > partially_paid)
     app.partially_paid_count += 1
     
     date_str = data.get("date")
@@ -777,6 +790,36 @@ def new_due_date():
 
 COLLECTION_FEE_MEMO = "Delinquency Collection Fee"  # the statement line the demand notice and the reports read
 COLLECTION_FEE_RATE = Decimal("0.15")
+DEMAND_NOTICE_DAYS = 7  # the demand letter demands payment "within seven (7) days from the date of this letter" (export_service.py)
+
+
+def latest_history(app, field, new_status):
+    """When the loan's history last got a row for this field going to this status (None if it never did)."""
+    return db.session.query(func.max(ApplicationAudit.changed_at)).filter(
+        ApplicationAudit.application_id == app.id, ApplicationAudit.field_name == field, ApplicationAudit.new_status == new_status).scalar()
+
+
+def demand_notice(app):
+    """The demand notice in force on a loan, or None: when it was issued, the day the borrower was given until (DEMAND_NOTICE_DAYS later), the days
+    left (negative once it has passed) and when it was last emailed. Read from the loan's history (the Escalate row). It is in force only while
+    the loan is still in default and was issued after the loan last became defaulted, so a notice that came before the loan was reinstated is
+    not shown when it defaults again. A loan escalated before that row existed falls back on the date of its collection-fee line."""
+    if app.repayment_status == "paid" or not (app.repayment_status == "escalated" or app.loan_status == "defaulted"):
+        return None
+    issued = latest_history(app, "repayment_status", "escalated")
+    if issued is not None:
+        defaulted_at = latest_history(app, "loan_status", "defaulted")
+        if defaulted_at is not None and issued < defaulted_at:
+            return None
+    else:
+        issued = db.session.query(func.max(StatementEntry.date)).filter(StatementEntry.application_id == app.id, StatementEntry.memo == COLLECTION_FEE_MEMO).scalar()
+        if issued is None:
+            return None
+    deadline = (issued + timedelta(days=DEMAND_NOTICE_DAYS)).date()
+    days_left = (deadline - datetime.utcnow().date()).days
+    emailed = latest_history(app, "demand_notice", "emailed")
+    return {"issued_at": issued.isoformat(), "deadline": deadline.isoformat(), "days_left": days_left, "ended": days_left < 0,
+            "emailed_at": emailed.isoformat() if emailed and emailed >= issued else None}
 
 
 @application.route('/applications/escalate/<string:application_id>', methods=['GET', 'POST'])
@@ -841,7 +884,10 @@ def escalate(application_id):
 
     if first_time:
         email, role, company = _actor()
-        app.repayment_status = "escalated"
+        pay_by = datetime.utcnow() + timedelta(days=DEMAND_NOTICE_DAYS)
+        update_repayment_status(
+            app, "escalated", email, role, company, commit=False,
+            notes=f"Escalated (demand notice issued): the borrower was given {DEMAND_NOTICE_DAYS} days to pay, until {pay_by:%d %b %Y}.")
         if fee > 0:
             after = before + fee
             db.session.add(StatementEntry(
@@ -881,6 +927,54 @@ def escalate(application_id):
         mimetype="application/pdf",
         headers={"Content-disposition": f"attachment; filename=Escalated_Demand_Notice_{safe_name}_{app.id[:8]}.pdf"}
     )
+
+
+@application.route('/applications/email-notice/<string:application_id>', methods=['POST'])
+@jwt_required()
+@role_required("admin")
+def email_demand_notice(application_id):
+    """Email the borrower the demand notice of a loan it is in force on: the demand letter with its statement of account (never the debt
+    dossier, which holds ID copies). Only an admin pressing the button sends it, the platform never does by itself, and each send is kept in
+    the loan's history. Sent while the admin waits, so the answer says whether the mail server took it."""
+    import shutil
+    import tempfile
+    from website.export_service import generate_demand_letter_pdf
+
+    app = Application.query.filter_by(id=application_id).first()
+    if not app:
+        return jsonify({'error': 'Application not found'}), 404
+    notice = demand_notice(app)
+    if notice is None:
+        return jsonify({'error': 'This loan has no demand notice in force. Escalate it first.'}), 409
+    applicant = Applicant.query.get(app.applicant_id)
+    if not applicant or not applicant.email:
+        return jsonify({'error': 'The borrower has no email address on file.'}), 409
+
+    deadline = datetime.fromisoformat(notice["deadline"])
+    issued = datetime.fromisoformat(notice["issued_at"])
+    when = (f"The period given in the notice ended on {deadline:%d %b %Y}: the full balance is due now." if notice["ended"]
+            else f"Please pay by {deadline:%d %b %Y}.")
+    body = (f"Dear {applicant.name},<br/><br/>Your loan (ID: {app.id}) is in default and a demand notice was issued on {issued:%d %b %Y}. "
+            f"The balance owed is KES {_balance_owed(app):,.2f}. {when} The attached letter has the full statement and the payment instructions.<br/><br/>"
+            f"If you have already paid, please send us your proof of payment.")
+    pdf = generate_demand_letter_pdf(app, applicant)
+    folder = tempfile.mkdtemp()
+    try:
+        path = os.path.join(folder, f"Demand_Notice_{(applicant.name or 'Borrower').replace(' ', '_')}_{app.id[:8]}.pdf")
+        with open(path, "wb") as handle:
+            handle.write(pdf)
+        ok, info = send_audited(applicant.email, "Demand notice for your Leocap Invest loan", body, html=True, attachments=[path],
+                                purpose="a demand notice", entity_type="Application", entity_id=app.id, mask=True)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if not ok:
+        return jsonify({'error': f'The email could not be sent ({info}). Nothing was recorded; you can try again.'}), 502
+
+    email, role, company = _actor()
+    add_history_note(app, "demand_notice", "emailed", email, role, company,
+                     f"Demand notice (the letter and its statement) emailed to the borrower at {mask_address(applicant.email)}.")
+    db.session.commit()
+    return jsonify({'message': f'Demand notice emailed to {mask_address(applicant.email)}', 'demand_notice': demand_notice(app)}), 200
 
 
 _UUID_TEXT = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -1398,7 +1492,11 @@ def late_history(apps):
     deletes one to waive it also removes that evidence) and the fee fields of old imported loans."""
     ids = [a.id for a in apps]
     seen = {}
+    was_defaulted = set()
     if ids:
+        # a defaulted loan that was reinstated has a loan status of "disbursed" again: its history still says it was defaulted
+        was_defaulted = {row[0] for row in db.session.query(ApplicationAudit.application_id).filter(
+            ApplicationAudit.application_id.in_(ids), ApplicationAudit.field_name == "loan_status", ApplicationAudit.new_status == "defaulted").distinct()}
         for loan_id, memo in db.session.query(StatementEntry.application_id, StatementEntry.memo).filter(
                 StatementEntry.application_id.in_(ids), StatementEntry.memo.in_((LATE_CHARGE_MEMO, COLLECTION_FEE_MEMO))).distinct():
             seen.setdefault(loan_id, set()).add(memo)
@@ -1407,7 +1505,7 @@ def late_history(apps):
         memos = seen.get(a.id, set())
         if a.repayment_status == "escalated" or float(a.collection_fee or 0) > 0 or COLLECTION_FEE_MEMO in memos:
             level[a.id] = 3
-        elif a.repayment_status == "defaulted" or a.loan_status in ("defaulted", "written_off") or float(a.late_payment_fee or 0) > 0:
+        elif a.repayment_status == "defaulted" or a.loan_status in ("defaulted", "written_off") or a.id in was_defaulted or float(a.late_payment_fee or 0) > 0:
             level[a.id] = 2
         elif a.repayment_status == "delinquent" or LATE_CHARGE_MEMO in memos:
             level[a.id] = 1
@@ -2082,7 +2180,7 @@ def get_one_application(application_id):
     if get_jwt().get("role") == "applicant" and app.applicant_id != get_jwt_identity():
         return jsonify({"error": "Application not found"}), 404
     applicant = Applicant.query.get(app.applicant_id)
-    open_loan = app.loan_status == "disbursed" and app.repayment_status != "paid"
+    open_loan = app.loan_status in ("disbursed", "defaulted") and app.repayment_status != "paid"  # a defaulted loan still owes
     detail = {
         **app.to_dict(),
         "amount_paid": _amount_paid_by_app([app.id]).get(app.id, 0.0),
@@ -2102,6 +2200,7 @@ def get_one_application(application_id):
                 Application.repayment_status.in_(["partially_paid", "delinquent", "escalated", "defaulted"]),
             ).order_by(Application.created_at).all()
         ]
+        detail["demand_notice"] = demand_notice(app)  # None unless a notice is in force
         detail["agreement"] = agreements.summary(app.id)  # None for an application made before acceptances were recorded
     return jsonify({"application": detail, "bio_data": applicant.to_dict() if applicant else {}}), 200
 
@@ -2429,9 +2528,8 @@ def mark_as_default(application_id):
         db.session.rollback()
         return jsonify({'error': 'Application cannot be marked as defaulted'}), 403
         
-    old_status = app.repayment_status
-    app.repayment_status = 'defaulted'
-    
+    update_repayment_status(app, "defaulted", email, role, company, notes="Marked as defaulted", commit=False)
+
     update_loan_status(app, "defaulted", email, role, company, notes="Marked as defaulted", commit=False)
     db.session.commit()
     
@@ -2456,14 +2554,20 @@ def undo_delinquent(application_id):
     loan that is 8+ days past its due date and charges the late-payment charge, so a loan returned with its old date would be flagged
     and charged again the next morning: the owner must give a new due date (today to 90 days ahead). Nothing else changes: not the
     balance, not the statement (the late-payment charge stays: delete that line on the statement to waive it), nobody is emailed.
-    GET says what would happen (nothing changes); POST {reason, due_date} does it."""
+    GET says what would happen (nothing changes); POST {reason, due_date} does it.
+
+    The same route reinstates a loan in default (defaulted, escalated, or part paid after a demand notice): its loan status goes back to
+    "disbursed" so the daily check looks after it again, with the same new due date and the same rules. The 15% collection fee stays on the
+    statement like the 10% charge does, and the default stays on the borrower's record (late_history reads the loan's history too)."""
     app = db.session.query(Application).filter_by(id=application_id).with_for_update().first()
     if not app:
         db.session.rollback()
         return jsonify({'error': 'Application not found'}), 404
-    if app.repayment_status != "delinquent":
+    in_default = app.repayment_status in ("defaulted", "escalated") or (app.loan_status == "defaulted" and app.repayment_status != "paid")
+    if app.repayment_status != "delinquent" and not in_default:
         db.session.rollback()
-        return jsonify({'error': f"This loan is {(app.repayment_status or 'not open').replace('_', ' ')}, not delinquent."}), 409
+        return jsonify({'error': f"This loan is {(app.repayment_status or 'not open').replace('_', ' ')}: only a late or defaulted loan can be returned to unpaid."}), 409
+    state = app.repayment_status if app.repayment_status in ("delinquent", "defaulted", "escalated") else "in default and part paid"
     owed = _balance_owed(app)
     if owed <= 0:
         db.session.rollback()
@@ -2475,7 +2579,7 @@ def undo_delinquent(application_id):
     if request.method == "GET":
         db.session.rollback()
         return jsonify({
-            "status_after": status_after, "balance_owed": float(owed),
+            "status_after": status_after, "state": state, "in_default": in_default, "balance_owed": float(owed),
             "late_charge": float(_charged(app, LATE_CHARGE_MEMO)), "collection_fee": float(_charged(app, COLLECTION_FEE_MEMO)),
             "suggested_due_date": (today + timedelta(days=7)).strftime("%Y-%m-%d"),
             "min_due_date": today.strftime("%Y-%m-%d"), "max_due_date": (today + timedelta(days=UNDO_DELINQUENT_MAX_DAYS)).strftime("%Y-%m-%d"),
@@ -2501,8 +2605,10 @@ def undo_delinquent(application_id):
     app.month = new_due.strftime("%B")  # the company "mark paid for the month" buttons pick loans by this, as rollover keeps it in step
     update_repayment_status(
         app, status_after, email, role, company,
-        notes=f"Returned from delinquent to {status_after.replace('_', ' ')}: {reason}. Due date moved from {was_due} to {new_due.strftime('%d %b %Y')}. Balance owed KES {owed:,.2f}.",
+        notes=f"Returned from {state} to {status_after.replace('_', ' ')}: {reason}. Due date moved from {was_due} to {new_due.strftime('%d %b %Y')}. Balance owed KES {owed:,.2f}.",
         commit=False,
     )
+    if app.loan_status == "defaulted":
+        update_loan_status(app, "disbursed", email, role, company, notes=f"Reinstated: {reason}", commit=False)
     db.session.commit()
     return jsonify({'message': f"Loan returned to {status_after.replace('_', ' ')}", 'application': app.to_dict()}), 200

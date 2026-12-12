@@ -214,12 +214,37 @@ def build_alert(application, applicant):
     return facts, flags, signal, head, f"{frontend_url()}/admin/applications/{application.id}"
 
 
+def _configured():
+    """True when Telegram's two settings or the four Twilio settings are in the server .env."""
+    return bool(os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID")) or all(os.getenv(name) for name in _SETTINGS)
+
+
+def notify_notice_ended(items):
+    """Tell the owner on his phone which loans have run out their demand notice period with money still owed: one message for all of them,
+    each with the balance, the dates, whether the notice was emailed to the borrower and the link. Returns True when a message was sent.
+    Does nothing (False) unless the phone alert is set up, and a problem is only logged."""
+    if not items or not _configured():
+        return False
+    lines = []
+    for item in items:
+        emailed = f"emailed to the borrower on {item['emailed_at']:%d %b}" if item["emailed_at"] else "not emailed to the borrower"
+        lines.append(f"• *{item['name']}*: KES {item['balance']:,.2f} still owed. Notice issued {item['issued']:%d %b}, ended {item['deadline']:%d %b} ({emailed}).\n"
+                     f"{frontend_url()}/admin/applications/{item['id']}")
+    head = f"🔴 *Demand notice period ended*: {len(items)} loan{'s' if len(items) != 1 else ''} still unpaid\n\n"
+    try:
+        _send(head + "\n\n".join(lines) + "\n\nOpen a loan to decide: reinstate it on a new date, write it off, or take it further.")
+        return True
+    except Exception:
+        logging.exception("Could not tell the owner about ended demand notices")
+        return False
+
+
 def notify_owner(application, applicant):
     """Tell the owner on his phone about a new application (Telegram, or WhatsApp through Twilio): a colour, the flags that
     need his attention, an AI-written read of the borrower's numbers and a link to the application. Does nothing unless
     Telegram's two settings or the four Twilio settings are in the server .env, and like the HR email it runs after the
     answer has been sent and can never get in the application's way."""
-    if not (os.getenv("TELEGRAM_BOT_TOKEN") and os.getenv("TELEGRAM_CHAT_ID")) and not all(os.getenv(name) for name in _SETTINGS):
+    if not _configured():
         return
     try:
         application_id = application.id  # read now: the database session is gone once the answer has been sent

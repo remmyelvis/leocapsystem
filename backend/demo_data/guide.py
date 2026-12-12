@@ -79,7 +79,7 @@ def build():
     story("collections", "Collections that leave a paper trail", "Fees, part payments, penalties and demand letters are all lines in the ledger and entries in the audit trail, so nothing is argued from memory.", "collections",
           ["Open Grace's statement and find the Applicant statement: the late-payment charge, two part payments and a penalty, each its own line, grouped by loan. Download PDF gives the borrower's copy.",
            "On Grace's loan, Mark as Partially Paid and Add Penalty record new lines. Mark as Default and Mark as Paid close it out.",
-           "Open Samuel's loan: defaulted and escalated. Escalate produced the demand letter and charged the 15% collection fee (one more line on his statement), and Export Debt Dossier gives the full file for a recovery agent."], collections)
+           "Open Samuel's loan: defaulted and escalated. Escalate produced the demand letter and charged the 15% collection fee (one more line on his statement), and Export Debt Dossier gives the full file for a recovery agent. The Demand notice box shows when it was issued, the pay-by date and whether it was emailed to the borrower (Email notice to borrower sends the letter), and Reinstate loan puts the loan back to normal on a new date after an agreement."], collections)
 
     def employer():
         _, kevin = _find("Kevin Kiprop", loan_status="pending_processing")
