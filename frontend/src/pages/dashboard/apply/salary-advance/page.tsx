@@ -119,7 +119,6 @@ export default function SalaryAdvancePage() {
   const companyParam = searchParams.get("company");
   const { data: session } = useSession();
   const addApplication = useLoanStore((s) => s.addApplication);
-  const applications = useLoanStore((s) => s.applications);
 
   const profileCompletion = useProfileCompletion();
   const getProfile = useApplicantProfileStore((s) => s.getProfile);
@@ -207,21 +206,6 @@ export default function SalaryAdvancePage() {
     }
   );
 
-  // Check if user has applied this calendar month (legal fee waiver)
-  const hasAppliedThisMonth = useMemo(() => {
-    const userId = session?.user?.id;
-    if (!userId) return false;
-    const now = new Date();
-    return applications.some((app) => {
-      if (app.userId !== userId) return false;
-      const submitted = new Date(app.submittedAt);
-      return (
-        submitted.getFullYear() === now.getFullYear() &&
-        submitted.getMonth() === now.getMonth()
-      );
-    });
-  }, [applications, session?.user?.id]);
-
   const natureOfEmployment = watch("natureOfEmployment");
   const rawPay1 = watch("basicPayMonth1");
   const rawPay2 = watch("basicPayMonth2");
@@ -256,8 +240,8 @@ export default function SalaryAdvancePage() {
   // Use requested amount calc if available, otherwise show max eligible
   const displayCalc = requestedCalc ?? salaryCalc;
   const maxLoanAmount = salaryCalc?.loanAmount ?? 0;
-  // what reaches them and what they repay, for the bar that stays in view (the legal fee is waived after the first application of a month)
-  const youReceive = displayCalc ? (hasAppliedThisMonth ? displayCalc.disbursementAmount + displayCalc.legalCharge : displayCalc.disbursementAmount) : null;
+  // what reaches them, for the bar that stays in view
+  const youReceive = displayCalc ? displayCalc.disbursementAmount : null;
   // These come from the profile and cannot be edited here: if one is not valid, say which, instead of a form that silently refuses to send
   const personalProblems = [errors.payrollNumber, errors.customerName, errors.idNumber, errors.kraPin, errors.phoneNumber, errors.emailAddress].filter(Boolean).map((e) => e?.message as string);
   const personalErrors = personalProblems.length > 0;
@@ -290,7 +274,7 @@ export default function SalaryAdvancePage() {
         loan_type: "salary_advance",
         amount_applied: String(Math.round(calc.loanAmount)),
         processing_fees: String(Math.round(calc.processingFees)),
-        legal_fees: hasAppliedThisMonth ? "0" : String(calc.legalCharge),
+        legal_fees: String(calc.legalCharge),
         access_fees: String(Math.round(calc.accessFees)),
         disbursement_amount: String(Math.round(calc.disbursementAmount)),
         total_repayment_amount: String(Math.round(calc.repaymentAmount)),
@@ -751,21 +735,14 @@ export default function SalaryAdvancePage() {
                   displayCalc.loanAmount,
                   displayCalc.processingFees,
                   displayCalc.accessFees,
-                  hasAppliedThisMonth ? 0 : displayCalc.legalCharge,
-                  hasAppliedThisMonth
-                    ? displayCalc.disbursementAmount + displayCalc.legalCharge
-                    : displayCalc.disbursementAmount,
+                  displayCalc.legalCharge,
+                  displayCalc.disbursementAmount,
                   displayCalc.interestAmount,
                   displayCalc.repaymentAmount,
                   formatKES
                 )}
                 footer={
                   <>
-                    {hasAppliedThisMonth && (
-                      <p className="text-xs text-emerald-700 font-semibold mb-1">
-                        ✓ Legal fee waived — you have already applied this month.
-                      </p>
-                    )}
                     <p className="text-xs text-slate-500">
                       Repayment is due in {LOAN_SETTINGS.salaryAdvance.repaymentDays} days after disbursement.
                     </p>

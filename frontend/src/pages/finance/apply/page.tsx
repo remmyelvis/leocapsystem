@@ -110,7 +110,6 @@ export default function FinanceApplyPage() {
   const { data: session } = useSession();
   const navigate = useNavigate();
   const addApplication = useLoanStore((s) => s.addApplication);
-  const applications = useLoanStore((s) => s.applications);
   const getOverride = usePersonalDetailsStore((s) => s.getOverride);
   const getProfile = useFinanceProfileStore((s) => s.getProfile);
   const serverProfile = getProfile(session?.user?.id ?? "");
@@ -158,20 +157,6 @@ export default function FinanceApplyPage() {
     }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.user?.id, serverProfile?.payrollNumber]);
-
-  const hasAppliedThisMonth = useMemo(() => {
-    const userId = session?.user?.id;
-    if (!userId) return false;
-    const now = new Date();
-    return applications.some((app) => {
-      if (app.userId !== userId) return false;
-      const submitted = new Date(app.submittedAt);
-      return (
-        submitted.getFullYear() === now.getFullYear() &&
-        submitted.getMonth() === now.getMonth()
-      );
-    });
-  }, [applications, session?.user?.id]);
 
   const natureOfEmployment = watch("natureOfEmployment");
   const rawPay1 = watch("basicPayMonth1");
@@ -230,7 +215,7 @@ export default function FinanceApplyPage() {
         loan_type: "salary_advance",
         amount_applied: String(Math.round(calc.loanAmount)),
         processing_fees: String(Math.round(calc.processingFees)),
-        legal_fees: hasAppliedThisMonth ? "0" : String(calc.legalCharge),
+        legal_fees: String(calc.legalCharge),
         access_fees: String(Math.round(calc.accessFees)),
         disbursement_amount: String(Math.round(calc.disbursementAmount)),
         total_repayment_amount: String(Math.round(calc.repaymentAmount)),
@@ -635,21 +620,14 @@ export default function FinanceApplyPage() {
                   displayCalc.loanAmount,
                   displayCalc.processingFees,
                   displayCalc.accessFees,
-                  hasAppliedThisMonth ? 0 : displayCalc.legalCharge,
-                  hasAppliedThisMonth
-                    ? displayCalc.disbursementAmount + displayCalc.legalCharge
-                    : displayCalc.disbursementAmount,
+                  displayCalc.legalCharge,
+                  displayCalc.disbursementAmount,
                   displayCalc.interestAmount,
                   displayCalc.repaymentAmount,
                   formatKES
                 )}
                 footer={
                   <>
-                    {hasAppliedThisMonth && (
-                      <p className="text-xs text-emerald-700 font-semibold mb-1">
-                        ✓ Legal fee waived — you have already applied this month.
-                      </p>
-                    )}
                     <p className="text-xs text-slate-500">
                       Repayment is due in {LOAN_SETTINGS.salaryAdvance.repaymentDays} days after disbursement.
                     </p>
