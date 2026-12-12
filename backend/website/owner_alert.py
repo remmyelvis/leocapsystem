@@ -36,6 +36,8 @@ def _facts(application, applicant):
     """The borrower's numbers, worked out here (never by the model). No name, phone, ID, KRA PIN or email is included."""
     now = datetime.utcnow()
     past = Application.query.filter(Application.applicant_id == applicant.id, Application.id != application.id).all()
+    from website.application import late_history  # imported here: application.py imports this module
+    history = late_history(past)
     unpaid = [a for a in past if a.loan_status in ("disbursed", "defaulted") and a.repayment_status != "paid" and _money(a.outstanding_balance) > 0]
     pay = [m for m in (_money(application.month_one), _money(application.month_two), _money(application.month_three)) if m > 0]
     average = sum(pay) / len(pay) if pay else 0
@@ -53,8 +55,8 @@ def _facts(application, applicant):
         "pay_varies_more_than_30_percent": bool(pay) and (max(pay) - min(pay)) / average > 0.3,
         "earlier_applications": len(past),
         "earlier_loans_fully_paid": sum(1 for a in past if a.loan_status == "disbursed" and a.repayment_status == "paid"),
-        "earlier_loans_paid_late_or_defaulted": sum(
-            1 for a in past if _money(a.late_payment_fee) > 0 or a.repayment_status in ("delinquent", "defaulted", "escalated")),
+        # paying a late loan does not undo it: late_history reads what stays (a written-off loan has its own count below)
+        "earlier_loans_paid_late_or_defaulted": sum(1 for a in past if a.loan_status != "written_off" and history[a.id] >= 1),
         "earlier_loans_written_off": sum(1 for a in past if a.loan_status == "written_off"),
         "earlier_applications_declined": sum(1 for a in past if a.loan_status in ("declined", "rejected", "rate_declined")),
         "balance_still_owed_on_earlier_loans": round(sum(_money(a.outstanding_balance) for a in unpaid)),

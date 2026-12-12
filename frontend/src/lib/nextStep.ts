@@ -46,10 +46,10 @@ const DECLINED = new Set(["declined", "rejected", "rate_declined"]);
 const LATE_STATUS = new Set(["delinquent", "escalated", "defaulted"]);
 const PAID = new Set(["paid", "fully_paid"]);
 
-/** What is still owed on a paid-out loan. Same rule as the loan page: once part payments or fees are involved the server's balance is the truth, not the original repayment amount. */
+/** What is still owed on a paid-out loan. Same rule as the loan page: once part payments, the late-payment charge or the collection fee are involved (part paid, or late: delinquent, escalated, defaulted) the server's balance is the truth, not the original repayment amount. */
 export function amountOwed(a: Pick<StepApp, "repaymentAmount" | "repaymentStatus" | "outstandingAmount">): number {
   const s = norm(a.repaymentStatus);
-  return (s === "partially_paid" || s === "delinquent") && (a.outstandingAmount ?? 0) > 0 ? (a.outstandingAmount as number) : (a.repaymentAmount ?? 0);
+  return (s === "partially_paid" || LATE_STATUS.has(s)) && (a.outstandingAmount ?? 0) > 0 ? (a.outstandingAmount as number) : (a.repaymentAmount ?? 0);
 }
 
 export type LoanGroup = "active" | "progress" | "repaid" | "declined" | "other";

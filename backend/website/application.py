@@ -1249,14 +1249,16 @@ def get_applicant_risk_profile(applicant_id):
     if not apps:
         details.append({"factor": "No loan history", "impact": "0", "type": "neutral"})
     else:
-        paid_count = sum(1 for a in apps if a.repayment_status == 'paid' and not (float(a.late_payment_fee or 0) > 0))
+        # What stays after a late loan is paid (late_history): a loan that was ever late is not "on time", and a written-off loan was never repaid
+        history = late_history(apps)
+        paid_count = sum(1 for a in apps if a.repayment_status == 'paid' and a.loan_status != 'written_off' and history[a.id] == 0)
         rejected_count = sum(1 for a in apps if a.loan_status == 'rejected')
         
-        # A loan was defaulted if late_payment_fee > 0 OR repayment_status is defaulted/escalated
-        defaulted_count = sum(1 for a in apps if float(a.late_payment_fee or 0) > 0 or a.repayment_status in ['defaulted', 'escalated'])
+        # A loan was defaulted if it was ever marked defaulted, escalated or written off (paying it afterwards does not undo that), or has a late_payment_fee
+        defaulted_count = sum(1 for a in apps if history[a.id] >= 2)
         
-        # 7+ days in default (Collection fee levied)
-        seven_days_default_count = sum(1 for a in apps if float(a.collection_fee or 0) > 0 or a.repayment_status == 'escalated')
+        # 7+ days in default (a demand notice was issued: the collection fee was levied)
+        seven_days_default_count = sum(1 for a in apps if history[a.id] == 3)
 
         if paid_count > 0:
             pts = min(paid_count * 50, 200)
@@ -1387,6 +1389,31 @@ def _balance_owed(app):
     if charged or paid:
         return max(Decimal(str(charged)) - Decimal(str(paid)), Decimal(0))
     return _balance_due(app)
+
+
+def late_history(apps):
+    """{loan id: how late it ever got}: 0 never, 1 late (marked delinquent), 2 defaulted or written off, 3 escalated (a demand notice was issued
+    and the collection fee levied). Paying a late loan does not undo that, but its repayment status says "paid" afterwards, so this reads what
+    stays: the loan status (a defaulted loan stays "defaulted" once paid), the statement lines the daily job and Escalate wrote (an admin who
+    deletes one to waive it also removes that evidence) and the fee fields of old imported loans."""
+    ids = [a.id for a in apps]
+    seen = {}
+    if ids:
+        for loan_id, memo in db.session.query(StatementEntry.application_id, StatementEntry.memo).filter(
+                StatementEntry.application_id.in_(ids), StatementEntry.memo.in_((LATE_CHARGE_MEMO, COLLECTION_FEE_MEMO))).distinct():
+            seen.setdefault(loan_id, set()).add(memo)
+    level = {}
+    for a in apps:
+        memos = seen.get(a.id, set())
+        if a.repayment_status == "escalated" or float(a.collection_fee or 0) > 0 or COLLECTION_FEE_MEMO in memos:
+            level[a.id] = 3
+        elif a.repayment_status == "defaulted" or a.loan_status in ("defaulted", "written_off") or float(a.late_payment_fee or 0) > 0:
+            level[a.id] = 2
+        elif a.repayment_status == "delinquent" or LATE_CHARGE_MEMO in memos:
+            level[a.id] = 1
+        else:
+            level[a.id] = 0
+    return level
 
 
 def _read_amount(raw, what="amount"):
