@@ -67,6 +67,10 @@ def update_loan_status(
         notes=notes
     )
     db.session.add(audit)
+    # The first time a loan is paid out its due date follows the day it is paid out. A loan coming back from default (reinstated, with a
+    # date its admin chose) or saved again as disbursed was not "never paid out", so it keeps its date. NEVER_PAID_OUT is defined below.
+    if str(new_status).lower() == "disbursed" and str(old_status or "").lower() in NEVER_PAID_OUT:
+        set_due_date_from_disbursement(application, datetime.utcnow(), changed_by_email, changed_by_role, changed_by_company)
     if commit:
         db.session.commit()
 
@@ -122,13 +126,43 @@ def add_history_note(application, field_name, status, who, role, company, notes)
 from dateutil.relativedelta import relativedelta
 import calendar
 
-def advance_due_date():
-    now = datetime.now()
+def advance_due_date(when=None):
+    now = when or datetime.now()
     last_day = calendar.monthrange(now.year, now.month)[1]
     return now.replace(day=last_day, hour=0, minute=0, second=0, microsecond=0)
 
-def personal_due_date():
-    return datetime.now() + relativedelta(months=1)
+def personal_due_date(when=None):
+    return (when or datetime.now()) + relativedelta(months=1)
+
+# A loan's due date is worked out when it is applied for, as a first guess, and again when it is paid out: that is when the borrower
+# really has the money. A Salary Advance is due at the end of the month it was paid out, a Personal Loan one month after.
+def due_date_on_disbursement(application, paid_out_at):
+    """The due date for a loan paid out at paid_out_at (UTC). The month counts in East Africa Time, like the dates the screens show."""
+    eat = paid_out_at + timedelta(hours=3)
+    return advance_due_date(eat) if application.loan_type == "salary_advance" else personal_due_date(eat)
+
+
+def set_due_date_from_disbursement(application, paid_out_at, who, role, company):
+    """Give the loan the due date of its disbursement date, with a history row saying so. For a Salary Advance the repayment month
+    (applications.month: what the company "mark paid for the month" buttons and the reports pick loans by) follows its due date.
+    Not committed: the caller commits with its own change."""
+    due = due_date_on_disbursement(application, paid_out_at)
+    if application.due_date == due:
+        return
+    was = f"{application.due_date:%d %b %Y}" if application.due_date else "none"
+    application.due_date = due
+    if application.loan_type == "salary_advance":
+        application.month = due.strftime("%B")
+    add_history_note(application, "due_date", f"{due:%d %b %Y}", who, role, company,
+                     f"Due date set to {due:%d %b %Y} (it was {was}): it follows the date the loan was paid out.")
+
+
+def due_date_untouched(application):
+    """True while nothing has moved the due date since it was set: no interest was charged (which rolls it on) and the loan was never
+    late (an admin gives a returned loan a new date by hand). A date entered later for the disbursement must not undo those."""
+    return not (application.interest_charged_count or 0) and not db.session.query(ApplicationAudit.id).filter(
+        ApplicationAudit.application_id == application.id, ApplicationAudit.field_name == "repayment_status",
+        ApplicationAudit.new_status.in_(["delinquent", "defaulted", "escalated"])).first()
 
 MAX_LOAN_AMOUNT = Decimal("1000000000")  # the amount columns hold at most 10 digits before the decimal point
 PERSONAL_LEGAL_FEE = Decimal("1000")  # the legal/administration fee of the Personal Loan agreement (agreement_defaults.py); keep in step with LOAN_SETTINGS.generalLoan.legalFees in the frontend
@@ -1971,6 +2005,9 @@ def set_disbursement_date(application_id):
         changed_by_email=email, changed_by_role=role, changed_by_company=company,
         notes=f"{action}." + (f" Reason: {reason}." if reason else ""),
     ))
+    # The due date follows the disbursement date, for a loan that is still just unpaid or part-paid and whose date nothing else has moved
+    if after and app.loan_status == "disbursed" and app.repayment_status in ("unpaid", "partially_paid") and due_date_untouched(app):
+        set_due_date_from_disbursement(app, after[0], email, role, company)
     db.session.commit()
     return jsonify({
         "message": "Disbursement date saved",
