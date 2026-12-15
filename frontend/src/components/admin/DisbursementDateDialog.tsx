@@ -59,6 +59,9 @@ export default function DisbursementDateDialog({ loan, onClose, onSaved }: { loa
       </div>
 
       <p className="mt-3 rounded-lg bg-slate-50 p-3 text-[13px] text-slate-700 ring-1 ring-slate-200">{what}</p>
+      <p className="mt-2 text-[12px] text-slate-500">
+        While the loan is unpaid or part paid and was never late, saving a date also sets its due date: the end of that month for a Salary Advance, one month after it for a Personal Loan.
+      </p>
 
       <label htmlFor="disb-date" className="mt-3 block text-xs font-semibold text-slate-700">Date disbursed</label>
       <input
